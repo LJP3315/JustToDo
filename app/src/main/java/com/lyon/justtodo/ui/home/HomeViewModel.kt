@@ -1,0 +1,51 @@
+package com.lyon.justtodo.ui.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.lyon.justtodo.data.AppRepository
+import com.lyon.justtodo.domain.model.Task
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * 首页 ViewModel：把数据库 Flow 转成 UI 状态，并承接用户的增删改操作。
+ *
+ * 页面旋转、进程内重建时数据不会丢；数据库变化会自动推送到界面。
+ */
+class HomeViewModel(private val repository: AppRepository) : ViewModel() {
+
+    /** 首页任务列表，来自 Room 的 Flow，数据库一变界面就刷新。 */
+    val tasks: StateFlow<List<Task>> = repository.observeTasks()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    /** 新增任务（标题由界面校验非空）。 */
+    fun addTask(title: String) {
+        viewModelScope.launch { repository.addTask(title) }
+    }
+
+    /** 勾选／取消勾选任务。 */
+    fun toggleTask(id: Long) {
+        viewModelScope.launch { repository.toggleTask(id) }
+    }
+
+    /** 删除任务（软删除，可后续做撤销）。 */
+    fun deleteTask(id: Long) {
+        viewModelScope.launch { repository.deleteTask(id) }
+    }
+
+    companion object {
+        /** 手动依赖注入的工厂：把 Repository 传给 ViewModel。 */
+        fun factory(repository: AppRepository): ViewModelProvider.Factory = viewModelFactory {
+            initializer { HomeViewModel(repository) }
+        }
+    }
+}

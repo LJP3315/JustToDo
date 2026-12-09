@@ -1,0 +1,142 @@
+package com.lyon.justtodo.data
+
+import com.lyon.justtodo.data.local.AppDatabase
+import com.lyon.justtodo.data.local.entity.CategoryEntity
+import com.lyon.justtodo.data.local.entity.SettingEntity
+import com.lyon.justtodo.data.local.entity.TaskEntity
+import com.lyon.justtodo.domain.model.Task
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+/**
+ * 任务读写入口（data 层）。
+ *
+ * 所有写操作都走 DAO 里的事务方法，保证「任务变更 + 历史记录」原子生效；
+ * UI 层只拿到领域模型 [Task]，不接触 Room 实体。
+ */
+class AppRepository(database: AppDatabase) {
+
+    private val taskDao = database.taskDao()
+    private val categoryDao = database.categoryDao()
+    private val settingDao = database.settingDao()
+
+    /** 观察首页任务列表（未删除），按首页默认顺序排序。 */
+    fun observeTasks(): Flow<List<Task>> =
+        taskDao.observeTasks().map { entities -> entities.map { it.toDomain() } }
+
+    /**
+     * 新建任务。
+     *
+     * 分类暂不提供选择入口，统一挂到默认分类（排序最靠前的分类）；
+     * 标题去空白后为空则忽略，超过 50 字自动截断（表 6-2 约束）。
+     */
+    suspend fun addTask(title: String) {
+        val text = title.trim().take(MAX_TITLE_LENGTH)
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val categoryId = ensureDefaultCategoryId(now)
+        taskDao.createWithHistory(
+            TaskEntity(
+                title = text,
+                categoryId = categoryId,
+                createdAt = now,
+                updatedAt = now,
+            ),
+            now,
+        )
+    }
+
+    /** 勾选／取消勾选任务，并记录状态变更历史。 */
+    suspend fun toggleTask(id: Long) {
+        taskDao.toggleStatusWithHistory(id, System.currentTimeMillis())
+    }
+
+    /** 软删除任务，并记录删除历史。 */
+    suspend fun deleteTask(id: Long) {
+        taskDao.softDeleteWithHistory(id, System.currentTimeMillis())
+    }
+
+    /**
+     * 首次安装时写入内置分类与默认设置。
+     *
+     * 用分类表是否为空判断「首次」，这样用户删光任务后不会再次生成示例数据；
+     * 分类写入使用 IGNORE 冲突策略，重复调用也安全。
+     */
+    suspend fun seedIfEmpty() {
+        if (categoryDao.count() > 0) return
+        val now = System.currentTimeMillis()
+        categoryDao.insertAll(
+            listOf(
+                CategoryEntity(
+                    name = "工作",
+                    color = CATEGORY_COLOR_WORK,
+                    sortOrder = 0,
+                    isBuiltin = 1,
+                    createdAt = now,
+                ),
+                CategoryEntity(
+                    name = "学习",
+                    color = CATEGORY_COLOR_STUDY,
+                    sortOrder = 1,
+                    isBuiltin = 1,
+                    createdAt = now,
+                ),
+                CategoryEntity(
+                    name = "生活",
+                    color = CATEGORY_COLOR_LIFE,
+                    sortOrder = 2,
+                    isBuiltin = 1,
+                    createdAt = now,
+                ),
+            )
+        )
+        settingDao.putAll(
+            listOf(
+                SettingEntity(KEY_DEFAULT_REMIND_OFFSET, "0"),
+                SettingEntity(KEY_NOTIFICATION_ENABLED, "true"),
+                SettingEntity(KEY_THEME, "system"),
+            )
+        )
+    }
+
+    /**
+     * 取默认分类 id；若种子数据还没写入完成（极端并发），兜底插入一个默认分类。
+     */
+    private suspend fun ensureDefaultCategoryId(now: Long): Long {
+        categoryDao.getAll().firstOrNull()?.let { return it.id }
+        categoryDao.insert(
+            CategoryEntity(
+                name = DEFAULT_CATEGORY_NAME,
+                color = CATEGORY_COLOR_WORK,
+                sortOrder = 0,
+                isBuiltin = 1,
+                createdAt = now,
+            )
+        )
+        return categoryDao.getAll().first().id
+    }
+
+    /** Room 实体 → 领域模型，隔离数据层实现细节。 */
+    private fun TaskEntity.toDomain(): Task = Task(
+        id = id,
+        title = title,
+        status = status,
+        priority = priority,
+        dueAt = dueAt,
+        categoryId = categoryId,
+    )
+
+    companion object {
+        /** 标题最大长度，对应表 6-2 的 1～50 字约束。 */
+        private const val MAX_TITLE_LENGTH = 50
+        private const val DEFAULT_CATEGORY_NAME = "工作"
+
+        private const val CATEGORY_COLOR_WORK = 0xFF5B5BD6.toInt()
+        private const val CATEGORY_COLOR_STUDY = 0xFF8E6CF0.toInt()
+        private const val CATEGORY_COLOR_LIFE = 0xFFFF8FB1.toInt()
+
+        private const val KEY_DEFAULT_REMIND_OFFSET = "default_remind_offset"
+        private const val KEY_NOTIFICATION_ENABLED = "notification_enabled"
+        private const val KEY_THEME = "theme"
+    }
+}
