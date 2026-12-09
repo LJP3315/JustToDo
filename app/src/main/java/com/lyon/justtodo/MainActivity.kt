@@ -62,16 +62,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lyon.justtodo.ui.theme.Bg
+import com.lyon.justtodo.ui.theme.CardBg
+import com.lyon.justtodo.ui.theme.Indigo
 import com.lyon.justtodo.ui.theme.JustToDoTheme
-
-// ---------- 配色 ----------
-private val Indigo = Color(0xFF5B5BD6)
-private val Violet = Color(0xFF8E6CF0)
-private val Pink = Color(0xFFFF8FB1)
-private val Bg = Color(0xFFF6F5FB)
-private val CardBg = Color.White
-private val TextMain = Color(0xFF23223A)
-private val TextSub = Color(0xFF8A89A6)
+import com.lyon.justtodo.ui.theme.Pink
+import com.lyon.justtodo.ui.theme.TextMain
+import com.lyon.justtodo.ui.theme.TextSub
+import com.lyon.justtodo.ui.theme.Violet
 
 // ---------- 数据 ----------
 data class Task(val id: Int, val title: String, val done: Boolean = false)
