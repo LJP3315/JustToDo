@@ -1,10 +1,12 @@
 name: Android CI
 
 on:
-  push:
-    branches: [ main, 'feature/**' ]
+  # 只在 PR 上跑：一次 PR 打开/更新 = 一次测试。
+  # push 和 merge 都不再重复触发，同一次改动只花一分 CI 时间。
   pull_request:
     branches: [ main ]
+  # 需要单独验证 main 或某个分支时，在 Actions 页面手动运行
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,15 +25,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5.7.0
         with:
           distribution: temurin
           java-version: '21'
           cache: gradle
 
       - name: Set up Android SDK
-        # v4 的默认安装列表是 platform-tools；v3 会装 legacy 的 tools 包，
-        # 而 Google 已不再提供该包（Failed to find package 'tools'）。
         uses: android-actions/setup-android@v4.0.4
 
       - name: Install SDK platform used by the project
