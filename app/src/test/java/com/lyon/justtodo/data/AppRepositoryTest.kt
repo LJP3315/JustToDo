@@ -130,4 +130,22 @@ class AppRepositoryTest {
         assertEquals(1, task.priority)
         assertNull(task.dueAt)
     }
+
+    @Test
+    fun notificationPermissionAsked_isFalseUntilRecorded() = runBlocking {
+        assertFalse(repository.wasNotificationPermissionAsked())
+
+        repository.markNotificationPermissionAsked()
+
+        assertTrue(repository.wasNotificationPermissionAsked())
+    }
+
+    @Test
+    fun markNotificationPermissionAsked_isIdempotent() = runBlocking {
+        repository.markNotificationPermissionAsked()
+        repository.markNotificationPermissionAsked()
+
+        assertTrue(repository.wasNotificationPermissionAsked())
+        assertEquals("true", db.settingDao().getValue("notification_permission_asked"))
+    }
 }

@@ -5,6 +5,7 @@ import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
+import com.lyon.justtodo.notification.TaskReminderChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +34,8 @@ class JustToDoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 先建通知渠道再谈权限：渠道创建不需要授权，且必须在发第一条通知前存在。
+        TaskReminderChannel.create(this)
         // 首次安装时写入内置分类与默认设置；已有数据则直接跳过。
         applicationScope.launch { repository.seedIfEmpty() }
     }
