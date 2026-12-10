@@ -35,12 +35,23 @@ android {
     buildFeatures {
         compose = true
     }
+
+    sourceSets {
+        // 迁移测试通过 assets 读取 Room 导出的 schema：app/schemas/<数据库类名>/<version>.json
+        getByName("androidTest") {
+            assets.directories.add("$projectDir/schemas")
+        }
+    }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
+    // 对齐 kotlinx-serialization 版本：room3-testing 的 schema 解析用 1.8.1 生成序列化器，
+    // 而 lifecycle 传递依赖的 serialization-core 是 1.7.3；AGP 的 consistent resolution 会把
+    // androidTest 的 core 拉回 1.7.3，导致 MigrationTestHelper 抛 AbstractMethodError。
+    implementation(platform(libs.kotlinx.serialization.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.ui)
@@ -54,10 +65,20 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     ksp(libs.androidx.room.compiler)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.kotlinx.coroutines.core)
+    testImplementation(libs.androidx.sqlite.bundled.jvm)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.room3.testing)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+// Room 3 的 BundledSQLiteDriver 通过 JNI 加载 SQLite；JDK 21 需显式允许 native access，
+// 否则单元测试会打印 "restricted method" 警告。
+tasks.withType<Test>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
