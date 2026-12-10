@@ -25,7 +25,7 @@ object NotificationPermissionPolicy {
      *
      * 三个条件同时成立才申请：系统需要运行时权限、当前没有通知权限、此前从未申请过。
      * 「此前是否申请过」由 `setting` 表持久化，保证每次安装只主动弹一次系统授权框
-     * （需求文档 BR-3.8「不得反复申请」，SR-2「按需权限」）。
+     * （需求文档 BR-3.8 首次启动申请一次、被拒后不重复；SR-2 首启动引导与按需权限）。
      */
     fun shouldAskOnFirstLaunch(
         sdkInt: Int,
