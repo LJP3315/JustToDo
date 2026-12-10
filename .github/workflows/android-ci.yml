@@ -1,10 +1,12 @@
 name: Android CI
 
 on:
-  push:
-    branches: [ main, 'feature/**' ]
+  # 只在 PR 上跑：一次 PR 打开/更新 = 一次测试。
+  # push 和 merge 都不再重复触发，同一次改动只花一分 CI 时间。
   pull_request:
     branches: [ main ]
+  # 需要单独验证 main 或某个分支时，在 Actions 页面手动运行
+  workflow_dispatch:
 
 permissions:
   contents: read
