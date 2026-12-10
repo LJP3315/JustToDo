@@ -30,7 +30,9 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        # v4 的默认安装列表是 platform-tools；v3 会装 legacy 的 tools 包，
+        # 而 Google 已不再提供该包（Failed to find package 'tools'）。
+        uses: android-actions/setup-android@v4.0.4
 
       - name: Install SDK platform used by the project
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
