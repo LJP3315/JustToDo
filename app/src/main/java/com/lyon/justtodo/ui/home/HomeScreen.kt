@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
+import com.lyon.justtodo.ui.permission.NotificationPermissionBanner
 import com.lyon.justtodo.ui.theme.Bg
 import com.lyon.justtodo.ui.theme.CardBg
 import com.lyon.justtodo.ui.theme.Indigo
@@ -83,9 +84,16 @@ private const val MAX_TITLE_LENGTH = 50
  * 首页：把 ViewModel 里的数据库数据渲染成界面。
  *
  * 无状态内容放在 [HomeContent]，方便预览与后续做 UI 测试。
+ *
+ * @param showNotificationBanner 通知不可用时是否显示首页提示条
+ * @param onNotificationSettingsClick 点击提示条「去设置」时打开系统通知设置
  */
 @Composable
-fun HomeScreen(viewModel: HomeViewModel) {
+fun HomeScreen(
+    viewModel: HomeViewModel,
+    showNotificationBanner: Boolean = false,
+    onNotificationSettingsClick: () -> Unit = {},
+) {
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(Filter.ALL) }
 
@@ -96,6 +104,8 @@ fun HomeScreen(viewModel: HomeViewModel) {
         onAdd = viewModel::addTask,
         onToggle = viewModel::toggleTask,
         onDelete = viewModel::deleteTask,
+        showNotificationBanner = showNotificationBanner,
+        onNotificationSettingsClick = onNotificationSettingsClick,
     )
 }
 
@@ -107,6 +117,8 @@ fun HomeScreen(viewModel: HomeViewModel) {
  * @param onAdd 新增任务（入参为标题）
  * @param onToggle 切换完成状态（入参为任务 id）
  * @param onDelete 删除任务（入参为任务 id）
+ * @param showNotificationBanner 通知不可用时显示常驻提示条
+ * @param onNotificationSettingsClick 提示条「去设置」的点击回调
  */
 @Composable
 fun HomeContent(
@@ -116,6 +128,8 @@ fun HomeContent(
     onAdd: (String) -> Unit,
     onToggle: (Long) -> Unit,
     onDelete: (Long) -> Unit,
+    showNotificationBanner: Boolean = false,
+    onNotificationSettingsClick: () -> Unit = {},
 ) {
     var input by remember { mutableStateOf("") }
 
@@ -140,6 +154,14 @@ fun HomeContent(
             .background(Bg)
     ) {
         Header(done = doneCount, total = tasks.size)
+
+        // 通知权限被拒/被关闭时的常驻提示条（BR-3.8）
+        if (showNotificationBanner) {
+            NotificationPermissionBanner(
+                onOpenSettings = onNotificationSettingsClick,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+        }
 
         // 筛选
         Row(

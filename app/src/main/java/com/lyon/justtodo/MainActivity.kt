@@ -2,19 +2,30 @@ package com.lyon.justtodo
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lyon.justtodo.notification.NotificationPermission
 import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
+import com.lyon.justtodo.ui.permission.NotificationPermissionDialog
+import com.lyon.justtodo.ui.permission.NotificationPermissionViewModel
 import com.lyon.justtodo.ui.theme.JustToDoTheme
 
 /**
  * 应用唯一 Activity。
  *
- * 只负责搭 Compose 环境；首页状态与数据全部由 [HomeViewModel] 持有，
- * 数据来自 Room 数据库（见 JustToDoApplication → AppRepository）。
+ * 负责搭 Compose 环境与系统权限请求：
+ * - 首页状态由 [HomeViewModel] 持有；
+ * - 通知权限由 [NotificationPermissionViewModel] 协调，系统授权框必须由 Activity 的
+ *   ActivityResultLauncher 发起，所以在这里注册 launcher。
  */
 class MainActivity : ComponentActivity() {
 
@@ -24,10 +35,45 @@ class MainActivity : ComponentActivity() {
         setContent {
             JustToDoTheme {
                 val application = LocalContext.current.applicationContext as JustToDoApplication
-                val viewModel: HomeViewModel = viewModel(
+                val homeViewModel: HomeViewModel = viewModel(
                     factory = HomeViewModel.factory(application.repository)
                 )
-                HomeScreen(viewModel)
+                val permissionViewModel: NotificationPermissionViewModel = viewModel(
+                    factory = NotificationPermissionViewModel.factory(
+                        repository = application.repository,
+                        isGranted = { NotificationPermission.isGranted(application) },
+                    )
+                )
+                val permissionState by permissionViewModel.state.collectAsStateWithLifecycle()
+
+                // 系统授权框必须挂在 Activity 上；结果回调里再读一次真实状态。
+                val permissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { permissionViewModel.onPermissionResult() }
+
+                // 从系统通知设置页返回时刷新，用户可能刚刚手动打开了通知。
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    permissionViewModel.refresh()
+                }
+
+                HomeScreen(
+                    viewModel = homeViewModel,
+                    showNotificationBanner = permissionState.showBanner,
+                    onNotificationSettingsClick = {
+                        NotificationPermission.openNotificationSettings(application)
+                    },
+                )
+
+                if (permissionState.showFirstLaunchPrompt) {
+                    NotificationPermissionDialog(
+                        onAllow = {
+                            // 先收起说明弹层，再拉起系统授权框，避免两层弹窗叠在一起。
+                            permissionViewModel.onPromptAccepted()
+                            permissionLauncher.launch(NotificationPermission.POST_NOTIFICATIONS)
+                        },
+                        onDismiss = permissionViewModel::onPromptDeclined,
+                    )
+                }
             }
         }
     }

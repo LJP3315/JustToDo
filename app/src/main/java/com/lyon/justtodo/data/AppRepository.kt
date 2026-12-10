@@ -100,6 +100,25 @@ class AppRepository(database: AppDatabase) {
     }
 
     /**
+     * 是否已经在首次进入时申请过通知权限。
+     *
+     * 用 setting 表的键值对持久化，跨进程重启仍然有效；
+     * 没有记录时返回 false，表示「还没申请过」，不能据此判断用户拒绝过。
+     */
+    suspend fun wasNotificationPermissionAsked(): Boolean =
+        settingDao.getValue(KEY_NOTIFICATION_PERMISSION_ASKED) == VALUE_TRUE
+
+    /**
+     * 记录「已经申请过通知权限」。
+     *
+     * 在弹出申请说明、真正拉起系统授权框之前调用：
+     * 即使用户在系统弹窗途中杀掉进程，下一次冷启动也不会再问一遍（BR-3.8）。
+     */
+    suspend fun markNotificationPermissionAsked() {
+        settingDao.put(SettingEntity(KEY_NOTIFICATION_PERMISSION_ASKED, VALUE_TRUE))
+    }
+
+    /**
      * 取默认分类 id；若种子数据还没写入完成（极端并发），兜底插入一个默认分类。
      */
     private suspend fun ensureDefaultCategoryId(now: Long): Long {
@@ -138,5 +157,9 @@ class AppRepository(database: AppDatabase) {
         private const val KEY_DEFAULT_REMIND_OFFSET = "default_remind_offset"
         private const val KEY_NOTIFICATION_ENABLED = "notification_enabled"
         private const val KEY_THEME = "theme"
+
+        /** 记录「首次进入时是否已经主动申请过通知权限」，与用户可配置的通知开关无关。 */
+        private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
+        private const val VALUE_TRUE = "true"
     }
 }
