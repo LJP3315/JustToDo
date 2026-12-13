@@ -2,12 +2,16 @@ package com.lyon.justtodo.data
 
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
+import com.lyon.justtodo.data.local.entity.SettingEntity
+import com.lyon.justtodo.domain.model.Task
+import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -129,6 +133,103 @@ class AppRepositoryTest {
         val task = repository.observeTasks().first().single()
         assertEquals(1, task.priority)
         assertNull(task.dueAt)
+    }
+
+    @Test
+    fun addTask_draft_persistsAllEditableFields() = runBlocking {
+        repository.seedIfEmpty()
+        val categoryId = db.categoryDao().getAll().first { it.name == "学习" }.id
+
+        val id = repository.addTask(
+            TaskDraft(
+                title = "  背单词  ",
+                note = "第 1 单元",
+                categoryId = categoryId,
+                dueAt = 5_000L,
+                remindOffsetMin = 10,
+                priority = Task.PRIORITY_HIGH,
+            )
+        )
+
+        assertNotNull(id)
+        val task = repository.getTask(id!!)!!
+        assertEquals("背单词", task.title)
+        assertEquals("第 1 单元", task.note)
+        assertEquals(categoryId, task.categoryId)
+        assertEquals(5_000L, task.dueAt)
+        assertEquals(10, task.remindOffsetMin)
+        assertEquals(Task.PRIORITY_HIGH, task.priority)
+        assertEquals(TaskStatus.NOT_STARTED, task.status)
+    }
+
+    @Test
+    fun updateTask_updatesAllEditableFieldsAndBumpsVersion() = runBlocking {
+        repository.seedIfEmpty()
+        val id = repository.addTask(TaskDraft(title = "旧任务"))!!
+        val categoryId = db.categoryDao().getAll().last().id
+
+        val updated = repository.updateTask(
+            TaskDraft(
+                id = id,
+                title = "  新任务  ",
+                note = "新备注",
+                categoryId = categoryId,
+                dueAt = 9_000L,
+                remindOffsetMin = 30,
+                priority = Task.PRIORITY_LOW,
+            )
+        )
+
+        assertTrue(updated)
+        val task = repository.getTask(id)!!
+        assertEquals("新任务", task.title)
+        assertEquals("新备注", task.note)
+        assertEquals(categoryId, task.categoryId)
+        assertEquals(9_000L, task.dueAt)
+        assertEquals(30, task.remindOffsetMin)
+        assertEquals(Task.PRIORITY_LOW, task.priority)
+        assertEquals(2, task.version)
+    }
+
+    @Test
+    fun updateTask_returnsFalseForDeletedOrMissingTask() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "任务"))!!
+        repository.deleteTask(id)
+
+        assertFalse(repository.updateTask(TaskDraft(id = id, title = "改名")))
+        assertFalse(repository.updateTask(TaskDraft(id = 999L, title = "不存在")))
+    }
+
+    @Test
+    fun restoreTask_makesDeletedTaskVisibleAgain() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "任务"))!!
+        repository.deleteTask(id)
+        assertNull(repository.getTask(id))
+
+        assertTrue(repository.restoreTask(id))
+        assertEquals("任务", repository.getTask(id)?.title)
+        // 已恢复的任务不能重复恢复
+        assertFalse(repository.restoreTask(id))
+    }
+
+    @Test
+    fun getDefaultRemindOffsetMin_readsSetting() = runBlocking {
+        repository.seedIfEmpty()
+        assertEquals(0, repository.getDefaultRemindOffsetMin())
+
+        db.settingDao().put(SettingEntity("default_remind_offset", "15"))
+
+        assertEquals(15, repository.getDefaultRemindOffsetMin())
+    }
+
+    @Test
+    fun getCategories_returnsSeedDataInSortOrder() = runBlocking {
+        repository.seedIfEmpty()
+
+        val categories = repository.getCategories()
+
+        assertEquals(listOf("工作", "学习", "生活"), categories.map { it.name })
+        assertTrue(categories.all { it.isBuiltin })
     }
 
     @Test

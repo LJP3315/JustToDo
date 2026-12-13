@@ -4,11 +4,13 @@ import com.lyon.justtodo.data.local.dao.TaskDao
 import com.lyon.justtodo.data.local.dao.TaskHistoryDao
 import com.lyon.justtodo.data.local.entity.CategoryEntity
 import com.lyon.justtodo.data.local.entity.TaskEntity
+import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -124,6 +126,101 @@ class TaskDaoTest {
         assertEquals(listOf("50", "100", "无截止", "已完成"), titles)
     }
 
+    /** 到期时间相同时按优先级降序，高优先级排在前面（BR-1.8）。 */
+    @Test
+    fun observeTasks_sameDueDate_ordersByPriorityDesc() = runBlocking {
+        taskDao.insertTask("低", dueAt = 100L, priority = Task.PRIORITY_LOW)
+        taskDao.insertTask("高", dueAt = 100L, priority = Task.PRIORITY_HIGH)
+        taskDao.insertTask("中", dueAt = 100L, priority = Task.PRIORITY_MEDIUM)
+
+        val titles = taskDao.observeTasks().first().map { it.title }
+        assertEquals(listOf("高", "中", "低"), titles)
+    }
+
+    /** 编辑任务：可编辑字段、版本号与 edit 历史必须在同一事务里更新。 */
+    @Test
+    fun updateWithHistory_updatesFieldsAndWritesEditHistory() = runBlocking {
+        val id = taskDao.insertTask("旧标题")
+
+        val updated = taskDao.updateWithHistory(
+            id = id,
+            title = "新标题",
+            note = "备注",
+            categoryId = categoryId,
+            dueAt = 5_000L,
+            remindOffsetMin = 10,
+            priority = Task.PRIORITY_HIGH,
+            now = 2_000L,
+        )
+
+        assertTrue(updated)
+        val saved = taskDao.getById(id)!!
+        assertEquals("新标题", saved.title)
+        assertEquals("备注", saved.note)
+        assertEquals(5_000L, saved.dueAt)
+        assertEquals(10, saved.remindOffsetMin)
+        assertEquals(Task.PRIORITY_HIGH, saved.priority)
+        assertEquals(2_000L, saved.updatedAt)
+        assertEquals(2, saved.version)
+
+        val history = historyDao.observeForTask(id).first()
+        assertEquals(listOf("edit", "create"), history.map { it.changeType })
+        assertTrue(history[0].fromValue!!.contains("title=旧标题"))
+        assertTrue(history[0].toValue!!.contains("title=新标题"))
+        assertTrue(history[0].toValue!!.contains("priority=2"))
+    }
+
+    /** 已软删除的任务不能再编辑，也不能写 edit 历史。 */
+    @Test
+    fun updateWithHistory_deletedTask_returnsFalseAndKeepsFields() = runBlocking {
+        val id = taskDao.insertTask("原标题")
+        taskDao.softDeleteWithHistory(id, 2_000L)
+
+        val updated = taskDao.updateWithHistory(
+            id = id,
+            title = "新标题",
+            note = null,
+            categoryId = categoryId,
+            dueAt = null,
+            remindOffsetMin = null,
+            priority = Task.PRIORITY_LOW,
+            now = 3_000L,
+        )
+
+        assertFalse(updated)
+        assertEquals("原标题", taskDao.getById(id)!!.title)
+        assertTrue(historyDao.observeForTask(id).first().none { it.changeType == "edit" })
+    }
+
+    /** 恢复软删除：任务重新可见、版本号 +1，并写 restore 历史。 */
+    @Test
+    fun restoreWithHistory_restoresTaskAndWritesHistory() = runBlocking {
+        val id = taskDao.insertTask("误删的任务")
+        taskDao.softDeleteWithHistory(id, 2_000L)
+
+        val restored = taskDao.restoreWithHistory(id, 3_000L)
+
+        assertTrue(restored)
+        val task = taskDao.getById(id)!!
+        assertEquals(0, task.isDeleted)
+        assertEquals(3, task.version)
+        assertEquals(listOf("误删的任务"), taskDao.observeTasks().first().map { it.title })
+
+        val history = historyDao.observeForTask(id).first()
+        assertEquals(listOf("restore", "delete", "create"), history.map { it.changeType })
+        assertEquals("1", history[0].fromValue)
+        assertEquals("0", history[0].toValue)
+    }
+
+    /** 对未删除的任务调用恢复应返回 false，且不产生 restore 历史。 */
+    @Test
+    fun restoreWithHistory_notDeleted_returnsFalse() = runBlocking {
+        val id = taskDao.insertTask("正常任务")
+
+        assertFalse(taskDao.restoreWithHistory(id, 2_000L))
+        assertTrue(historyDao.observeForTask(id).first().none { it.changeType == "restore" })
+    }
+
     /** 对不存在的 id 做状态切换不应崩溃，也不应写历史。 */
     @Test
     fun toggleStatusWithHistory_missingTask_doesNothing() = runBlocking {
@@ -135,6 +232,7 @@ class TaskDaoTest {
     private suspend fun TaskDao.insertTask(
         title: String,
         dueAt: Long? = null,
+        priority: Int = Task.PRIORITY_MEDIUM,
         status: Int = TaskStatus.NOT_STARTED,
         completedAt: Long? = null,
         createdAt: Long = 1_000L,
@@ -143,6 +241,7 @@ class TaskDaoTest {
             title = title,
             categoryId = categoryId,
             dueAt = dueAt,
+            priority = priority,
             status = status,
             completedAt = completedAt,
             createdAt = createdAt,
