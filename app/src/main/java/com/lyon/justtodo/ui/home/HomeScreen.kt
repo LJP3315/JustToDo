@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,8 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -40,8 +37,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,11 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -79,9 +72,6 @@ enum class Filter(val label: String) {
     DONE("已完成"),
 }
 
-/** 标题最大长度，与需求文档表 6-2 的 1～50 字约束保持一致。 */
-private const val MAX_TITLE_LENGTH = 50
-
 /**
  * 首页：把 ViewModel 里的数据库数据渲染成界面。
  *
@@ -105,7 +95,6 @@ fun HomeScreen(
         tasks = tasks,
         filter = filter,
         onFilterChange = { filter = it },
-        onAdd = viewModel::addTask,
         onToggle = viewModel::toggleTask,
         onDelete = viewModel::deleteTask,
         showNotificationBanner = showNotificationBanner,
@@ -119,7 +108,6 @@ fun HomeScreen(
  *
  * @param tasks 已按首页默认顺序排好的任务（来自数据库）
  * @param filter 当前筛选条件
- * @param onAdd 新增任务（入参为标题）
  * @param onToggle 切换完成状态（入参为任务 id）
  * @param onDelete 删除任务（入参为任务 id）
  * @param showNotificationBanner 通知不可用时显示常驻提示条
@@ -131,15 +119,12 @@ fun HomeContent(
     tasks: List<Task>,
     filter: Filter,
     onFilterChange: (Filter) -> Unit,
-    onAdd: (String) -> Unit,
     onToggle: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     showNotificationBanner: Boolean = false,
     onNotificationSettingsClick: () -> Unit = {},
     onOpenEditor: (Long?) -> Unit = {},
 ) {
-    var input by remember { mutableStateOf("") }
-
     val doneCount = tasks.count { it.isCompleted }
     val visible = when (filter) {
         Filter.ALL -> tasks
@@ -147,18 +132,11 @@ fun HomeContent(
         Filter.DONE -> tasks.filter { it.isCompleted }
     }
 
-    fun addTask() {
-        val text = input.trim()
-        if (text.isNotEmpty()) {
-            onAdd(text)
-            input = ""
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Bg)
+            .navigationBarsPadding()
     ) {
         Header(done = doneCount, total = tasks.size)
 
@@ -220,7 +198,7 @@ fun HomeContent(
                 }
             }
 
-            // 新建任务入口：快速输入栏只填标题，完整表单从这里进入
+            // 唯一的新建入口：打开完整编辑页
             FloatingActionButton(
                 onClick = { onOpenEditor(null) },
                 containerColor = Indigo,
@@ -232,12 +210,6 @@ fun HomeContent(
                 Icon(Icons.Filled.Add, contentDescription = "新建任务")
             }
         }
-
-        InputBar(
-            value = input,
-            onValueChange = { if (it.length <= MAX_TITLE_LENGTH) input = it },
-            onAdd = ::addTask
-        )
     }
 }
 
@@ -420,63 +392,11 @@ private fun EmptyState() {
             fontSize = 16.sp
         )
         Text(
-            "在下方添加一件想做的事吧",
+            "点右下角＋新建任务",
             color = TextSub,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 4.dp)
         )
-    }
-}
-
-@Composable
-private fun InputBar(value: String, onValueChange: (String) -> Unit, onAdd: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Bg)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = { Text("添加新的待办…", color = TextSub) },
-            singleLine = true,
-            shape = RoundedCornerShape(50),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onAdd() }),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = CardBg,
-                unfocusedContainerColor = CardBg,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = Indigo,
-                focusedTextColor = TextMain,
-                unfocusedTextColor = TextMain
-            ),
-            modifier = Modifier
-                .weight(1f)
-                .shadow(2.dp, RoundedCornerShape(50))
-        )
-        Spacer(Modifier.size(12.dp))
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .shadow(6.dp, CircleShape)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Indigo, Violet)))
-                .clickable(onClick = onAdd),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Add,
-                contentDescription = "添加",
-                tint = Color.White,
-                modifier = Modifier.size(28.dp)
-            )
-        }
     }
 }
 
@@ -493,7 +413,6 @@ private fun HomeContentPreview() {
             ),
             filter = Filter.ALL,
             onFilterChange = {},
-            onAdd = {},
             onToggle = {},
             onDelete = {},
             onOpenEditor = {},

@@ -1,0 +1,142 @@
+package com.lyon.justtodo.ui.edit
+
+import com.lyon.justtodo.data.AppRepository
+import com.lyon.justtodo.data.local.AppDatabase
+import com.lyon.justtodo.data.local.createTestDatabase
+import com.lyon.justtodo.domain.model.Task
+import com.lyon.justtodo.domain.model.TaskDraft
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * 编辑页 ViewModel 的集成测试：真实内存数据库 + Repository，
+ * 覆盖默认值、校验、过期确认、编辑回填与保存后的脏状态。
+ *
+ * Room 的查询在后台线程执行，不能只靠 advanceUntilIdle 等结果，
+ * 因此统一用 [awaitLoaded] / [awaitFinished] 等状态变化，避免竞态。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TaskEditViewModelTest {
+
+    private val dispatcher = StandardTestDispatcher()
+    private lateinit var db: AppDatabase
+    private lateinit var repository: AppRepository
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(dispatcher)
+        db = createTestDatabase()
+        repository = AppRepository(db)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        db.close()
+    }
+
+    @Test
+    fun newTask_hasDefaultCategoryDueDateAndPriority() = runTest(dispatcher) {
+        repository.seedIfEmpty()
+        val viewModel = TaskEditViewModel(repository, taskId = null)
+
+        val state = viewModel.awaitLoaded()
+        assertNull(state.taskId)
+        assertEquals("工作", state.categories.first { it.id == state.categoryId }.name)
+        assertTrue(state.hasDueDate)
+        assertNotNull(state.dueAt)
+        assertEquals(Task.PRIORITY_MEDIUM, state.priority)
+    }
+
+    @Test
+    fun save_blankTitle_showsErrorAndDoesNotCreateTask() = runTest(dispatcher) {
+        val viewModel = TaskEditViewModel(repository, taskId = null)
+        viewModel.awaitLoaded()
+
+        viewModel.onTitleChange("   ")
+        viewModel.save()
+
+        assertEquals("请输入任务标题", viewModel.state.value.titleError)
+        assertTrue(repository.observeTasks().first().isEmpty())
+    }
+
+    @Test
+    fun save_pastDueTime_requiresConfirmationThenSaves() = runTest(dispatcher) {
+        val viewModel = TaskEditViewModel(repository, taskId = null)
+        viewModel.awaitLoaded()
+        viewModel.onTitleChange("过期任务")
+        viewModel.onDueAtChange(System.currentTimeMillis() - 60_000L)
+
+        viewModel.save()
+
+        assertTrue(viewModel.state.value.showPastDueConfirm)
+        assertTrue(repository.observeTasks().first().isEmpty())
+
+        viewModel.confirmPastDue()
+        viewModel.awaitFinished()
+
+        assertEquals("过期任务", repository.observeTasks().first().single().title)
+    }
+
+    @Test
+    fun edit_alreadyOverdueTask_doesNotAskForConfirmationAgain() = runTest(dispatcher) {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(title = "逾期任务", dueAt = System.currentTimeMillis() - 60_000L)
+        )!!
+        val viewModel = TaskEditViewModel(repository, taskId = id)
+        viewModel.awaitLoaded()
+
+        viewModel.onNoteChange("补充说明")
+        viewModel.save()
+        viewModel.awaitFinished()
+
+        assertFalse(viewModel.state.value.showPastDueConfirm)
+        assertEquals("补充说明", repository.getTask(id)!!.note)
+    }
+
+    @Test
+    fun edit_existingTask_loadsFieldsAndSavesChanges() = runTest(dispatcher) {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(title = "旧标题", note = "旧备注", priority = Task.PRIORITY_LOW)
+        )!!
+        val viewModel = TaskEditViewModel(repository, taskId = id)
+
+        val loaded = viewModel.awaitLoaded()
+        assertEquals("旧标题", loaded.title)
+        assertEquals("旧备注", loaded.note)
+        assertEquals(Task.PRIORITY_LOW, loaded.priority)
+        assertFalse(viewModel.isDirty())
+
+        viewModel.onTitleChange("新标题")
+        assertTrue(viewModel.isDirty())
+        viewModel.save()
+        viewModel.awaitFinished()
+
+        val saved = repository.getTask(id)!!
+        assertEquals("新标题", saved.title)
+        assertEquals(2, saved.version)
+    }
+
+    /** 等到 init 中的加载协程完成。 */
+    private suspend fun TaskEditViewModel.awaitLoaded(): TaskEditUiState =
+        state.first { !it.loading }
+
+    /** 等到保存协程完成。 */
+    private suspend fun TaskEditViewModel.awaitFinished(): TaskEditUiState =
+        state.first { it.finished }
+}

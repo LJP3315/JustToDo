@@ -2,6 +2,7 @@ package com.lyon.justtodo.ui.edit
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +90,9 @@ fun TaskEditScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    // 新建时默认收起高级字段，页面只保留标题、分类、到期时间；
+    // 编辑已有任务时自动展开，避免把用户填过的提醒、优先级、备注藏起来。
+    var showMore by rememberSaveable { mutableStateOf(false) }
 
     // 有未保存修改时先确认，避免误触返回丢失输入。
     val requestBack: () -> Unit = {
@@ -96,6 +103,10 @@ fun TaskEditScreen(
 
     LaunchedEffect(state.finished) {
         if (state.finished) onSaved()
+    }
+
+    LaunchedEffect(state.loading, state.taskId) {
+        if (!state.loading && state.taskId != null) showMore = true
     }
 
     if (state.loading) {
@@ -136,8 +147,10 @@ fun TaskEditScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                // imePadding 必须在 verticalScroll 之前：
+                // 先缩小滚动视口，聚焦输入框时系统才能把它滚到键盘上方。
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
@@ -219,63 +232,97 @@ fun TaskEditScreen(
                 }
             }
 
-            // 提醒提前量：null 表示跟随设置里的默认值
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionTitle("提醒提前量")
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = state.remindOffsetMin == null,
-                        onClick = { viewModel.onRemindOffsetChange(null) },
-                        label = { Text("默认（${state.defaultRemindOffsetMin} 分钟）") },
-                    )
-                    listOf(0, 5, 10, 30).forEach { minutes ->
+            // 高级字段默认收起：新建时页面更短，编辑已有任务时自动展开
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardBg)
+                    .clickable { showMore = !showMore }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "更多选项",
+                    color = TextMain,
+                    fontSize = 15.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = if (showMore) "收起" else "提醒、优先级、备注",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
+                Icon(
+                    imageVector = if (showMore) {
+                        Icons.Filled.KeyboardArrowUp
+                    } else {
+                        Icons.Filled.KeyboardArrowDown
+                    },
+                    contentDescription = null,
+                    tint = TextSub,
+                )
+            }
+
+            if (showMore) {
+                // 提醒提前量：null 表示跟随设置里的默认值
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionTitle("提醒提前量")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         FilterChip(
-                            selected = state.remindOffsetMin == minutes,
-                            onClick = { viewModel.onRemindOffsetChange(minutes) },
-                            label = { Text("$minutes 分钟") },
+                            selected = state.remindOffsetMin == null,
+                            onClick = { viewModel.onRemindOffsetChange(null) },
+                            label = { Text("默认（${state.defaultRemindOffsetMin} 分钟）") },
+                        )
+                        listOf(0, 5, 10, 30).forEach { minutes ->
+                            FilterChip(
+                                selected = state.remindOffsetMin == minutes,
+                                onClick = { viewModel.onRemindOffsetChange(minutes) },
+                                label = { Text("$minutes 分钟") },
+                            )
+                        }
+                    }
+                }
+
+                // 优先级：颜色 + 文字，避免只靠颜色传达信息
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionTitle("优先级")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PriorityOption(
+                            label = "低",
+                            color = Color(0xFF607D8B),
+                            selected = state.priority == Task.PRIORITY_LOW,
+                            onClick = { viewModel.onPriorityChange(Task.PRIORITY_LOW) },
+                        )
+                        PriorityOption(
+                            label = "中",
+                            color = Color(0xFFF57C00),
+                            selected = state.priority == Task.PRIORITY_MEDIUM,
+                            onClick = { viewModel.onPriorityChange(Task.PRIORITY_MEDIUM) },
+                        )
+                        PriorityOption(
+                            label = "高",
+                            color = Color(0xFFD32F2F),
+                            selected = state.priority == Task.PRIORITY_HIGH,
+                            onClick = { viewModel.onPriorityChange(Task.PRIORITY_HIGH) },
                         )
                     }
                 }
-            }
 
-            // 优先级：颜色 + 文字，避免只靠颜色传达信息
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionTitle("优先级")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PriorityOption(
-                        label = "低",
-                        color = Color(0xFF607D8B),
-                        selected = state.priority == Task.PRIORITY_LOW,
-                        onClick = { viewModel.onPriorityChange(Task.PRIORITY_LOW) },
-                    )
-                    PriorityOption(
-                        label = "中",
-                        color = Color(0xFFF57C00),
-                        selected = state.priority == Task.PRIORITY_MEDIUM,
-                        onClick = { viewModel.onPriorityChange(Task.PRIORITY_MEDIUM) },
-                    )
-                    PriorityOption(
-                        label = "高",
-                        color = Color(0xFFD32F2F),
-                        selected = state.priority == Task.PRIORITY_HIGH,
-                        onClick = { viewModel.onPriorityChange(Task.PRIORITY_HIGH) },
-                    )
-                }
+                // 备注
+                OutlinedTextField(
+                    value = state.note,
+                    onValueChange = viewModel::onNoteChange,
+                    label = { Text("备注（可选）") },
+                    supportingText = { Text("${state.note.length}/500") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-
-            // 备注
-            OutlinedTextField(
-                value = state.note,
-                onValueChange = viewModel::onNoteChange,
-                label = { Text("备注（可选）") },
-                supportingText = { Text("${state.note.length}/500") },
-                minLines = 3,
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
 
             state.saveError?.let { error ->
                 Text(
