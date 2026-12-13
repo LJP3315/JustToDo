@@ -6,6 +6,7 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import com.lyon.justtodo.data.local.entity.TaskEntity
 import com.lyon.justtodo.data.local.entity.TaskHistoryEntity
+import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -45,6 +46,19 @@ interface TaskDao {
     @Query("SELECT * FROM task WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TaskEntity?
 
+    /**
+     * 查询在 [until] 之前到期、且未完成未删除的任务，供启动巡检补排提醒（BR-3.7）。
+     * 已逾期的任务也会被查到，由调用方标记为「已错过」。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND status <> 2 AND due_at IS NOT NULL AND due_at <= :until
+        ORDER BY due_at ASC
+        """
+    )
+    suspend fun getActiveTasksDueBefore(until: Long): List<TaskEntity>
+
     /** 插入任务，返回自增主键。 */
     @Insert
     suspend fun insert(task: TaskEntity): Long
@@ -70,6 +84,17 @@ interface TaskDao {
             "WHERE id = :id AND is_deleted = 1"
     )
     suspend fun restore(id: Long, now: Long): Int
+
+    /**
+     * 只更新提醒状态，不增加版本号。
+     *
+     * 提醒是系统行为，不算用户编辑；`version` 留给编辑与同步逻辑使用。
+     */
+    @Query(
+        "UPDATE task SET remind_state = :state, updated_at = :now " +
+            "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun updateRemindState(id: Long, state: Int, now: Long)
 
     /**
      * 更新任务可编辑字段（不含状态与删除标记），并让版本号 +1。
@@ -229,6 +254,34 @@ interface TaskDao {
             )
         )
         return true
+    }
+
+    /**
+     * 闹钟到点后「领取」一次提醒（同一事务）。
+     *
+     * 只有任务仍存在、未删除、未完成、且尚未提醒过时才返回任务实体；
+     * 同时把 remind_state 置为已提醒并写一条 remind 历史，防止重复通知（BR-3.6）。
+     *
+     * @return 需要展示通知的任务；不应提醒时返回 null
+     */
+    @Transaction
+    suspend fun consumeReminderWithHistory(id: Long, now: Long): TaskEntity? {
+        val task = getById(id) ?: return null
+        if (task.isDeleted == 1) return null
+        if (task.status == TaskStatus.COMPLETED) return null
+        if (task.remindState == Task.REMIND_DONE) return null
+
+        updateRemindState(id, Task.REMIND_DONE, now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "remind",
+                fromValue = task.remindState.toString(),
+                toValue = Task.REMIND_DONE.toString(),
+                changedAt = now,
+            )
+        )
+        return task
     }
 }
 

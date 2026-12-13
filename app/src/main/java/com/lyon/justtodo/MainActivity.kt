@@ -1,11 +1,13 @@
 package com.lyon.justtodo
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,8 +36,16 @@ import com.lyon.justtodo.ui.theme.JustToDoTheme
  */
 class MainActivity : ComponentActivity() {
 
+    /** 从提醒通知点进来时要打开的任务 id；0 表示没有待处理的通知跳转。 */
+    private var pendingTaskId by mutableStateOf(0L)
+
+    /** 每次收到「打开任务」请求就 +1，Compose 侧据此触发一次打开动作。 */
+    private var pendingTaskRequest by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 冷启动时先解析通知带来的任务 id，再进入 Compose。
+        handleNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
             JustToDoTheme {
@@ -68,6 +78,16 @@ class MainActivity : ComponentActivity() {
                 // 每次打开编辑页都换一个 session key，确保拿到全新的 ViewModel，
                 // 避免上一次保存后 finished = true 的状态被复用。
                 var editorSession by rememberSaveable { mutableStateOf(0) }
+
+                // 从提醒通知点进来时，直接打开对应任务；详情页完成前先复用编辑页。
+                val openRequest = pendingTaskRequest
+                LaunchedEffect(openRequest) {
+                    if (openRequest > 0) {
+                        editingTaskId = pendingTaskId
+                        editorSession += 1
+                        editorOpen = true
+                    }
+                }
 
                 if (editorOpen) {
                     val editViewModel: TaskEditViewModel = viewModel(
@@ -109,5 +129,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** 应用在前台时用户又点了一条通知，Activity 走 onNewIntent（singleTop）。 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    /**
+     * 解析通知里的任务 id，并立刻移除 extra。
+     *
+     * 屏幕旋转会重新执行 onCreate，不清掉 extra 的话会再次打开编辑页。
+     */
+    private fun handleNotificationIntent(intent: Intent?) {
+        val taskId = intent?.getLongExtra(EXTRA_TASK_ID, 0L) ?: 0L
+        if (taskId <= 0L) return
+        pendingTaskId = taskId
+        pendingTaskRequest += 1
+        intent?.removeExtra(EXTRA_TASK_ID)
+    }
+
+    companion object {
+        /** 通知点击时携带的任务 id。 */
+        const val EXTRA_TASK_ID = "com.lyon.justtodo.extra.TASK_ID"
     }
 }

@@ -3,4 +3,5 @@
     <string name="app_name">JustToDo</string>
     <string name="notification_channel_task_reminder">任务提醒</string>
     <string name="notification_channel_task_reminder_description">待办到期时通过系统通知提醒你</string>
+    <string name="notification_task_due">到期时间：%1$s</string>
 </resources>
