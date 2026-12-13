@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,30 +32,40 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.ui.permission.NotificationPermissionBanner
@@ -61,9 +74,11 @@ import com.lyon.justtodo.ui.theme.CardBg
 import com.lyon.justtodo.ui.theme.Indigo
 import com.lyon.justtodo.ui.theme.JustToDoTheme
 import com.lyon.justtodo.ui.theme.Pink
+import com.lyon.justtodo.ui.theme.PriorityStyle
 import com.lyon.justtodo.ui.theme.TextMain
 import com.lyon.justtodo.ui.theme.TextSub
 import com.lyon.justtodo.ui.theme.Violet
+import kotlinx.coroutines.delay
 
 /** 列表筛选条件。 */
 enum class Filter(val label: String) {
@@ -89,10 +104,12 @@ fun HomeScreen(
     onOpenEditor: (Long?) -> Unit = {},
 ) {
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(Filter.ALL) }
 
     HomeContent(
         tasks = tasks,
+        categories = categories,
         filter = filter,
         onFilterChange = { filter = it },
         onToggle = viewModel::toggleTask,
@@ -106,7 +123,11 @@ fun HomeScreen(
 /**
  * 首页无状态内容。
  *
+ * 「全部」视图把未完成任务放在上方，已完成任务收进底部折叠区；
+ * 「已完成」筛选下直接展开全部已完成任务，不再折叠。
+ *
  * @param tasks 已按首页默认顺序排好的任务（来自数据库）
+ * @param categories 分类列表，用于列表项的分类标签
  * @param filter 当前筛选条件
  * @param onToggle 切换完成状态（入参为任务 id）
  * @param onDelete 删除任务（入参为任务 id）
@@ -117,6 +138,7 @@ fun HomeScreen(
 @Composable
 fun HomeContent(
     tasks: List<Task>,
+    categories: List<Category>,
     filter: Filter,
     onFilterChange: (Filter) -> Unit,
     onToggle: (Long) -> Unit,
@@ -125,11 +147,26 @@ fun HomeContent(
     onNotificationSettingsClick: () -> Unit = {},
     onOpenEditor: (Long?) -> Unit = {},
 ) {
+    var completedExpanded by rememberSaveable { mutableStateOf(false) }
+
+    // 每分钟刷新一次「现在」，让逾期标签和今天/明天文案在页面停留时也能保持准确。
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
     val doneCount = tasks.count { it.isCompleted }
-    val visible = when (filter) {
-        Filter.ALL -> tasks
-        Filter.ACTIVE -> tasks.filter { !it.isCompleted }
-        Filter.DONE -> tasks.filter { it.isCompleted }
+    val activeTasks = tasks.filter { !it.isCompleted }
+    val completedTasks = tasks.filter { it.isCompleted }
+    val categoryById = remember(categories) { categories.associateBy { it.id } }
+
+    val visibleEmpty = when (filter) {
+        Filter.ALL -> tasks.isEmpty()
+        Filter.ACTIVE -> activeTasks.isEmpty()
+        Filter.DONE -> completedTasks.isEmpty()
     }
 
     Column(
@@ -177,8 +214,19 @@ fun HomeContent(
 
         // 列表
         Box(modifier = Modifier.weight(1f)) {
-            if (visible.isEmpty()) {
-                EmptyState()
+            if (visibleEmpty) {
+                EmptyState(
+                    title = when (filter) {
+                        Filter.ALL -> "这里空空的"
+                        Filter.ACTIVE -> "没有进行中的任务"
+                        Filter.DONE -> "还没有已完成的任务"
+                    },
+                    subtitle = when (filter) {
+                        Filter.ALL -> "点右下角＋新建任务"
+                        Filter.ACTIVE -> "所有任务都完成了，休息一下吧"
+                        Filter.DONE -> "完成一条任务后会出现在这里"
+                    },
+                )
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
@@ -187,13 +235,69 @@ fun HomeContent(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(visible, key = { it.id }) { task ->
-                        TaskItem(
-                            task = task,
-                            onToggle = { onToggle(task.id) },
-                            onEdit = { onOpenEditor(task.id) },
-                            onDelete = { onDelete(task.id) }
-                        )
+                    when (filter) {
+                        Filter.ALL -> {
+                            if (activeTasks.isEmpty()) {
+                                item(key = "no-active-hint") { NoActiveHint() }
+                            }
+                            items(activeTasks, key = { it.id }) { task ->
+                                TaskItem(
+                                    task = task,
+                                    category = categoryById[task.categoryId],
+                                    nowMillis = nowMillis,
+                                    modifier = Modifier.animateItem(),
+                                    onToggle = { onToggle(task.id) },
+                                    onEdit = { onOpenEditor(task.id) },
+                                    onDelete = { onDelete(task.id) },
+                                )
+                            }
+                            if (completedTasks.isNotEmpty()) {
+                                item(key = "completed-header") {
+                                    CompletedHeader(
+                                        count = completedTasks.size,
+                                        expanded = completedExpanded,
+                                        onToggle = { completedExpanded = !completedExpanded },
+                                    )
+                                }
+                                if (completedExpanded) {
+                                    items(completedTasks, key = { it.id }) { task ->
+                                        TaskItem(
+                                            task = task,
+                                            category = categoryById[task.categoryId],
+                                            nowMillis = nowMillis,
+                                            modifier = Modifier.animateItem(),
+                                            onToggle = { onToggle(task.id) },
+                                            onEdit = { onOpenEditor(task.id) },
+                                            onDelete = { onDelete(task.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Filter.ACTIVE -> items(activeTasks, key = { it.id }) { task ->
+                            TaskItem(
+                                task = task,
+                                category = categoryById[task.categoryId],
+                                nowMillis = nowMillis,
+                                modifier = Modifier.animateItem(),
+                                onToggle = { onToggle(task.id) },
+                                onEdit = { onOpenEditor(task.id) },
+                                onDelete = { onDelete(task.id) },
+                            )
+                        }
+
+                        Filter.DONE -> items(completedTasks, key = { it.id }) { task ->
+                            TaskItem(
+                                task = task,
+                                category = categoryById[task.categoryId],
+                                nowMillis = nowMillis,
+                                modifier = Modifier.animateItem(),
+                                onToggle = { onToggle(task.id) },
+                                onEdit = { onOpenEditor(task.id) },
+                                onDelete = { onDelete(task.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -287,12 +391,16 @@ private fun Header(done: Int, total: Int) {
 /**
  * 单条任务卡片。
  *
- * 点击卡片进入编辑页；点击左侧圆圈切换完成状态；右侧保留编辑与删除入口，
- * 让两种操作都有明确的图标提示，不依赖长按等隐藏手势。
+ * 点击卡片进入编辑页；点击左侧圆圈切换完成状态；右侧保留编辑与删除入口。
+ * 标题下方显示优先级、分类与时间：未完成显示到期时间（逾期标红），
+ * 已完成显示勾选时的实际完成时间。
  */
 @Composable
 private fun TaskItem(
     task: Task,
+    category: Category?,
+    nowMillis: Long,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
@@ -300,19 +408,20 @@ private fun TaskItem(
     val titleColor by animateColorAsState(
         if (task.isCompleted) TextSub else TextMain, label = "titleColor"
     )
+    val overdue = isOverdue(task.isCompleted, task.dueAt, nowMillis)
 
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = CardBg,
         shadowElevation = 2.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
     ) {
         Row(
             modifier = Modifier
                 .clickable(onClick = onEdit)
-                .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // 单独给圆圈加点击，避免和整行的「打开编辑页」冲突
@@ -324,15 +433,27 @@ private fun TaskItem(
                 CheckCircle(checked = task.isCompleted)
             }
             Spacer(Modifier.size(14.dp))
-            Text(
-                text = task.title,
-                color = titleColor,
-                fontSize = 16.sp,
-                textDecoration = if (task.isCompleted) TextDecoration.LineThrough else null,
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(vertical = 10.dp)
-            )
+                    .padding(vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = task.title,
+                    color = titleColor,
+                    fontSize = 16.sp,
+                    textDecoration = if (task.isCompleted) TextDecoration.LineThrough else null,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TaskMetaRow(
+                    task = task,
+                    category = category,
+                    overdue = overdue,
+                    nowMillis = nowMillis,
+                )
+            }
             IconButton(onClick = onEdit) {
                 Icon(
                     imageVector = Icons.Filled.Edit,
@@ -349,6 +470,183 @@ private fun TaskItem(
             }
         }
     }
+}
+
+/**
+ * 优先级 + 分类 + 时间。
+ *
+ * 用 [FlowRow] 而不是普通 Row：窄屏或分类名较长时，后面的标签会自动换到下一行，
+ * 不会把「已逾期」挤成两行。
+ * 未完成任务显示到期时间；已完成任务改为显示实际完成时间。
+ */
+@Composable
+private fun TaskMetaRow(
+    task: Task,
+    category: Category?,
+    overdue: Boolean,
+    nowMillis: Long,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PriorityTag(priority = task.priority)
+        if (category != null) {
+            CategoryTag(category = category)
+        }
+        val completedAt = task.completedAt
+        val dueAt = task.dueAt
+        when {
+            task.isCompleted && completedAt != null -> CompletionTag(completedAt, nowMillis)
+            dueAt != null -> DueTag(dueAt = dueAt, overdue = overdue, nowMillis = nowMillis)
+        }
+    }
+}
+
+/** 未完成任务的到期时间；逾期时追加红色标签。 */
+@Composable
+private fun DueTag(dueAt: Long, overdue: Boolean, nowMillis: Long) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = formatDueText(dueAt, nowMillis),
+            color = if (overdue) MaterialTheme.colorScheme.error else TextSub,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (overdue) {
+            Spacer(Modifier.width(6.dp))
+            OverdueTag()
+        }
+    }
+}
+
+/** 已完成任务的实际完成时间，勾选完成时由数据层写入。 */
+@Composable
+private fun CompletionTag(completedAt: Long, nowMillis: Long) {
+    Text(
+        text = "完成于 ${formatDueText(completedAt, nowMillis)}",
+        color = TextSub,
+        fontSize = 12.sp,
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+@Composable
+private fun PriorityTag(priority: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(PriorityStyle.colorOf(priority))
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = PriorityStyle.labelOf(priority),
+            color = TextSub,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun CategoryTag(category: Category) {
+    val color = Color(category.color)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = category.name,
+            color = TextSub,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 72.dp),
+        )
+    }
+}
+
+@Composable
+private fun OverdueTag() {
+    Text(
+        text = "已逾期",
+        color = MaterialTheme.colorScheme.error,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+/** 已完成区域的折叠标题。 */
+@Composable
+private fun CompletedHeader(count: Int, expanded: Boolean, onToggle: () -> Unit) {
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        label = "completedArrow",
+    )
+    Column(modifier = Modifier.padding(top = 4.dp)) {
+        HorizontalDivider(color = Color(0xFFE4E3F0))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 4.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "已完成",
+                color = TextMain,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "$count",
+                color = TextSub,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起已完成任务" else "展开已完成任务",
+                tint = TextSub,
+                modifier = Modifier.rotate(arrowRotation),
+            )
+        }
+    }
+}
+
+/** 「全部」视图里没有进行中任务、但有已完成任务时的提示。 */
+@Composable
+private fun NoActiveHint() {
+    Text(
+        text = "没有进行中的任务",
+        color = TextSub,
+        fontSize = 13.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+    )
 }
 
 @Composable
@@ -377,7 +675,7 @@ private fun CheckCircle(checked: Boolean) {
 }
 
 @Composable
-private fun EmptyState() {
+private fun EmptyState(title: String, subtitle: String) {
     Column(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -386,13 +684,13 @@ private fun EmptyState() {
         Text("🌿", fontSize = 48.sp)
         Spacer(Modifier.height(8.dp))
         Text(
-            "这里空空的",
+            text = title,
             color = TextMain,
             fontWeight = FontWeight.SemiBold,
             fontSize = 16.sp
         )
         Text(
-            "点右下角＋新建任务",
+            text = subtitle,
             color = TextSub,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 4.dp)
@@ -404,12 +702,39 @@ private fun EmptyState() {
 @Preview(showBackground = true)
 @Composable
 private fun HomeContentPreview() {
+    val now = System.currentTimeMillis()
     JustToDoTheme {
         HomeContent(
             tasks = listOf(
-                Task(id = 1, title = "完成今天的家教备课"),
-                Task(id = 2, title = "刷一道 LeetCode", status = TaskStatus.IN_PROGRESS),
-                Task(id = 3, title = "读 30 分钟书", status = TaskStatus.COMPLETED),
+                Task(
+                    id = 1,
+                    title = "完成今天的家教备课",
+                    priority = Task.PRIORITY_HIGH,
+                    categoryId = 2,
+                    dueAt = now + 3_600_000L,
+                ),
+                Task(
+                    id = 2,
+                    title = "刷一道 LeetCode",
+                    status = TaskStatus.IN_PROGRESS,
+                    priority = Task.PRIORITY_MEDIUM,
+                    categoryId = 1,
+                    dueAt = now - 3_600_000L,
+                ),
+                Task(
+                    id = 3,
+                    title = "读 30 分钟书",
+                    status = TaskStatus.COMPLETED,
+                    priority = Task.PRIORITY_LOW,
+                    categoryId = 3,
+                    dueAt = now - 86_400_000L,
+                    completedAt = now - 3_600_000L,
+                ),
+            ),
+            categories = listOf(
+                Category(id = 1, name = "工作", color = 0xFF5B5BD6.toInt()),
+                Category(id = 2, name = "学习", color = 0xFF8E6CF0.toInt()),
+                Category(id = 3, name = "生活", color = 0xFFFF8FB1.toInt()),
             ),
             filter = Filter.ALL,
             onFilterChange = {},

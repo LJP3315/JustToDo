@@ -233,6 +233,17 @@ class AppRepositoryTest {
     }
 
     @Test
+    fun observeCategories_emitsVisibleCategoriesInSortOrder() = runBlocking {
+        repository.seedIfEmpty()
+
+        val categories = repository.observeCategories().first()
+
+        assertEquals(listOf("工作", "学习", "生活"), categories.map { it.name })
+        // 首页标签需要颜色，确认领域模型映射没有丢字段
+        assertTrue(categories.all { it.color != 0 })
+    }
+
+    @Test
     fun notificationPermissionAsked_isFalseUntilRecorded() = runBlocking {
         assertFalse(repository.wasNotificationPermissionAsked())
 

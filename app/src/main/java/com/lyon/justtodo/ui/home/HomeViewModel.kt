@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lyon.justtodo.data.AppRepository
+import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.Task
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,14 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
 
     /** 首页任务列表，来自 Room 的 Flow，数据库一变界面就刷新。 */
     val tasks: StateFlow<List<Task>> = repository.observeTasks()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    /** 分类列表，供列表项显示分类名称与颜色。 */
+    val categories: StateFlow<List<Category>> = repository.observeCategories()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
