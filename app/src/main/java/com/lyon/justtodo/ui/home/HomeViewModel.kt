@@ -51,6 +51,16 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    /** 提醒弹窗/通知上的「完成」：直接完成，不会把已完成任务重开。 */
+    fun completeTask(id: Long) {
+        viewModelScope.launch { repository.completeTask(id) }
+    }
+
+    /** 提醒弹窗/通知上的「稍后 10 分钟」。 */
+    fun snoozeTask(id: Long) {
+        viewModelScope.launch { repository.snoozeTask(id) }
+    }
+
     /** 撤销删除：把软删除的任务恢复为可见，任务回到原来的排序位置。 */
     fun restoreTask(id: Long) {
         viewModelScope.launch { repository.restoreTask(id) }

@@ -5,6 +5,8 @@ import androidx.room3.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
+import com.lyon.justtodo.domain.reminder.ReminderScheduler
+import com.lyon.justtodo.notification.AlarmReminderScheduler
 import com.lyon.justtodo.notification.TaskReminderChannel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,15 +31,22 @@ class JustToDoApplication : Application() {
             .build()
     }
 
+    /** 任务提醒调度器：仓库在任务增删改后通过它登记或取消系统闹钟。 */
+    private val reminderScheduler: ReminderScheduler by lazy { AlarmReminderScheduler(this) }
+
     /** 全局唯一的仓库实例，UI 层通过它读写数据。 */
-    val repository: AppRepository by lazy { AppRepository(database) }
+    val repository: AppRepository by lazy { AppRepository(database, reminderScheduler) }
 
     override fun onCreate() {
         super.onCreate()
         // 先建通知渠道再谈权限：渠道创建不需要授权，且必须在发第一条通知前存在。
         TaskReminderChannel.create(this)
-        // 首次安装时写入内置分类与默认设置；已有数据则直接跳过。
-        applicationScope.launch { repository.seedIfEmpty() }
+        applicationScope.launch {
+            // 首次安装时写入内置分类与默认设置；已有数据则直接跳过。
+            repository.seedIfEmpty()
+            // 启动巡检：补排未来 48 小时的提醒，防止进程被杀或重启后闹钟丢失。
+            repository.rescheduleUpcomingReminders()
+        }
     }
 
     private companion object {

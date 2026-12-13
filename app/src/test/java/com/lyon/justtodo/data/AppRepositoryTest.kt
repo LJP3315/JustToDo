@@ -260,4 +260,14 @@ class AppRepositoryTest {
         assertTrue(repository.wasNotificationPermissionAsked())
         assertEquals("true", db.settingDao().getValue("notification_permission_asked"))
     }
+
+    @Test
+    fun exactAlarmPermissionAsked_isFalseUntilRecorded() = runBlocking {
+        assertFalse(repository.wasExactAlarmPermissionAsked())
+
+        repository.markExactAlarmPermissionAsked()
+
+        assertTrue(repository.wasExactAlarmPermissionAsked())
+        assertEquals("true", db.settingDao().getValue("exact_alarm_permission_asked"))
+    }
 }

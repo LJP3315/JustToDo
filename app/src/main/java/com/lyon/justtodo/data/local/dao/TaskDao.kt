@@ -6,6 +6,7 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import com.lyon.justtodo.data.local.entity.TaskEntity
 import com.lyon.justtodo.data.local.entity.TaskHistoryEntity
+import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.flow.Flow
 
@@ -45,6 +46,22 @@ interface TaskDao {
     @Query("SELECT * FROM task WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TaskEntity?
 
+    /**
+     * 查询在 [until] 之前到期、且未完成、未删除、尚未提醒过的任务，供启动巡检补排提醒（BR-3.7）。
+     *
+     * `remind_state = 1` 是「已提醒」：提醒已经发出过，巡检不能把它重新排一遍，
+     * 更不能把状态降级成「已错过」。已逾期的未提醒任务仍会查到，由调用方标记为「已错过」。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND status <> 2 AND remind_state <> 1
+            AND due_at IS NOT NULL AND due_at <= :until
+        ORDER BY due_at ASC
+        """
+    )
+    suspend fun getActiveTasksDueBefore(until: Long): List<TaskEntity>
+
     /** 插入任务，返回自增主键。 */
     @Insert
     suspend fun insert(task: TaskEntity): Long
@@ -70,6 +87,17 @@ interface TaskDao {
             "WHERE id = :id AND is_deleted = 1"
     )
     suspend fun restore(id: Long, now: Long): Int
+
+    /**
+     * 只更新提醒状态，不增加版本号。
+     *
+     * 提醒是系统行为，不算用户编辑；`version` 留给编辑与同步逻辑使用。
+     */
+    @Query(
+        "UPDATE task SET remind_state = :state, updated_at = :now " +
+            "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun updateRemindState(id: Long, state: Int, now: Long)
 
     /**
      * 更新任务可编辑字段（不含状态与删除标记），并让版本号 +1。
@@ -226,6 +254,88 @@ interface TaskDao {
                 fromValue = "1",
                 toValue = "0",
                 changedAt = now,
+            )
+        )
+        return true
+    }
+
+    /**
+     * 闹钟到点后「领取」一次提醒（同一事务）。
+     *
+     * 只有任务仍存在、未删除、未完成、且尚未提醒过时才返回任务实体；
+     * 同时把 remind_state 置为已提醒并写一条 remind 历史，防止重复通知（BR-3.6）。
+     *
+     * @return 需要展示通知的任务；不应提醒时返回 null
+     */
+    @Transaction
+    suspend fun consumeReminderWithHistory(id: Long, now: Long): TaskEntity? {
+        val task = getById(id) ?: return null
+        if (task.isDeleted == 1) return null
+        if (task.status == TaskStatus.COMPLETED) return null
+        if (task.remindState == Task.REMIND_DONE) return null
+
+        updateRemindState(id, Task.REMIND_DONE, now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "remind",
+                fromValue = task.remindState.toString(),
+                toValue = Task.REMIND_DONE.toString(),
+                changedAt = now,
+            )
+        )
+        return task
+    }
+
+    /**
+     * 把任务标记为已完成并写一条 status 历史（同一事务）。
+     *
+     * 与 [toggleStatusWithHistory] 不同：已完成的任务不会被「重开」，
+     * 适合通知/弹窗上「完成」按钮的语义。
+     *
+     * @return true 表示本次确实完成了任务；任务不存在、已删除或已完成时返回 false
+     */
+    @Transaction
+    suspend fun markCompletedWithHistory(id: Long, now: Long): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        if (task.status == TaskStatus.COMPLETED) return false
+
+        updateStatus(id = id, status = TaskStatus.COMPLETED, completedAt = now, now = now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "status",
+                fromValue = task.status.toString(),
+                toValue = TaskStatus.COMPLETED.toString(),
+                changedAt = now,
+            )
+        )
+        return true
+    }
+
+    /**
+     * 稍后提醒：把提醒状态恢复为「未提醒」并写一条 snooze 历史（同一事务）。
+     *
+     * 真正的闹钟登记由调用方在事务成功后完成，避免事务里调用系统服务。
+     *
+     * @return true 表示可以重新排提醒；任务不存在、已删除或已完成时返回 false
+     */
+    @Transaction
+    suspend fun snoozeWithHistory(id: Long, now: Long, remark: String?): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        if (task.status == TaskStatus.COMPLETED) return false
+
+        updateRemindState(id, Task.REMIND_NOT_REMINDED, now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "snooze",
+                fromValue = task.remindState.toString(),
+                toValue = Task.REMIND_NOT_REMINDED.toString(),
+                changedAt = now,
+                remark = remark,
             )
         )
         return true
