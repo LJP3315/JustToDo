@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -391,7 +392,8 @@ private fun Header(done: Int, total: Int) {
  * 单条任务卡片。
  *
  * 点击卡片进入编辑页；点击左侧圆圈切换完成状态；右侧保留编辑与删除入口。
- * 标题下方显示优先级、分类与到期时间，逾期任务用红色提示。
+ * 标题下方显示优先级、分类与时间：未完成显示到期时间（逾期标红），
+ * 已完成显示勾选时的实际完成时间。
  */
 @Composable
 private fun TaskItem(
@@ -470,7 +472,13 @@ private fun TaskItem(
     }
 }
 
-/** 优先级 + 分类 + 到期时间。无到期时间时不显示时间部分。 */
+/**
+ * 优先级 + 分类 + 时间。
+ *
+ * 用 [FlowRow] 而不是普通 Row：窄屏或分类名较长时，后面的标签会自动换到下一行，
+ * 不会把「已逾期」挤成两行。
+ * 未完成任务显示到期时间；已完成任务改为显示实际完成时间。
+ */
 @Composable
 private fun TaskMetaRow(
     task: Task,
@@ -478,26 +486,51 @@ private fun TaskMetaRow(
     overdue: Boolean,
     nowMillis: Long,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         PriorityTag(priority = task.priority)
         if (category != null) {
-            MetaDivider()
             CategoryTag(category = category)
         }
-        task.dueAt?.let { dueAt ->
-            MetaDivider()
-            Text(
-                text = formatDueText(dueAt, nowMillis),
-                color = if (overdue) MaterialTheme.colorScheme.error else TextSub,
-                fontSize = 12.sp,
-                maxLines = 1,
-            )
-            if (overdue) {
-                Spacer(Modifier.width(6.dp))
-                OverdueTag()
-            }
+        val completedAt = task.completedAt
+        val dueAt = task.dueAt
+        when {
+            task.isCompleted && completedAt != null -> CompletionTag(completedAt, nowMillis)
+            dueAt != null -> DueTag(dueAt = dueAt, overdue = overdue, nowMillis = nowMillis)
         }
     }
+}
+
+/** 未完成任务的到期时间；逾期时追加红色标签。 */
+@Composable
+private fun DueTag(dueAt: Long, overdue: Boolean, nowMillis: Long) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = formatDueText(dueAt, nowMillis),
+            color = if (overdue) MaterialTheme.colorScheme.error else TextSub,
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+        if (overdue) {
+            Spacer(Modifier.width(6.dp))
+            OverdueTag()
+        }
+    }
+}
+
+/** 已完成任务的实际完成时间，勾选完成时由数据层写入。 */
+@Composable
+private fun CompletionTag(completedAt: Long, nowMillis: Long) {
+    Text(
+        text = "完成于 ${formatDueText(completedAt, nowMillis)}",
+        color = TextSub,
+        fontSize = 12.sp,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 @Composable
@@ -547,22 +580,14 @@ private fun CategoryTag(category: Category) {
 }
 
 @Composable
-private fun MetaDivider() {
-    Text(
-        text = "·",
-        color = TextSub.copy(alpha = 0.6f),
-        fontSize = 12.sp,
-        modifier = Modifier.padding(horizontal = 6.dp),
-    )
-}
-
-@Composable
 private fun OverdueTag() {
     Text(
         text = "已逾期",
         color = MaterialTheme.colorScheme.error,
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.error.copy(alpha = 0.10f))
@@ -703,6 +728,7 @@ private fun HomeContentPreview() {
                     priority = Task.PRIORITY_LOW,
                     categoryId = 3,
                     dueAt = now - 86_400_000L,
+                    completedAt = now - 3_600_000L,
                 ),
             ),
             categories = listOf(
