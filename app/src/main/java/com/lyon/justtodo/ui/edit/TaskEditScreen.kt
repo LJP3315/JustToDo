@@ -79,6 +79,7 @@ import java.time.LocalTime
  *
  * @param onBack 取消/返回时调用
  * @param onSaved 保存成功后调用（由外层关闭编辑页）
+ * @param exactAlarmAvailable 是否已获得「闹钟和提醒」权限；false 时提示提醒可能延迟
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +87,7 @@ fun TaskEditScreen(
     viewModel: TaskEditViewModel,
     onBack: () -> Unit,
     onSaved: () -> Unit,
+    exactAlarmAvailable: Boolean = true,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -285,6 +287,13 @@ fun TaskEditScreen(
                                 label = { Text("$minutes 分钟") },
                             )
                         }
+                    }
+                    if (!exactAlarmAvailable) {
+                        Text(
+                            text = "系统未允许「闹钟和提醒」权限，提醒可能延迟几分钟",
+                            color = Color(0xFFD97706),
+                            fontSize = 12.sp,
+                        )
                     }
                 }
 

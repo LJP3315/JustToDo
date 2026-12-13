@@ -18,12 +18,15 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lyon.justtodo.notification.AppVisibility
+import com.lyon.justtodo.notification.ExactAlarmPermission
 import com.lyon.justtodo.notification.ForegroundReminderBus
 import com.lyon.justtodo.notification.NotificationPermission
 import com.lyon.justtodo.ui.edit.TaskEditScreen
 import com.lyon.justtodo.ui.edit.TaskEditViewModel
 import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
+import com.lyon.justtodo.ui.permission.ExactAlarmPermissionDialog
+import com.lyon.justtodo.ui.permission.ExactAlarmPermissionViewModel
 import com.lyon.justtodo.ui.permission.NotificationPermissionDialog
 import com.lyon.justtodo.ui.permission.NotificationPermissionViewModel
 import com.lyon.justtodo.ui.reminder.ReminderDialog
@@ -62,7 +65,16 @@ class MainActivity : ComponentActivity() {
                         isGranted = { NotificationPermission.isGranted(application) },
                     )
                 )
+                val exactAlarmViewModel: ExactAlarmPermissionViewModel = viewModel(
+                    factory = ExactAlarmPermissionViewModel.factory(
+                        repository = application.repository,
+                        canScheduleExactAlarms = {
+                            ExactAlarmPermission.canScheduleExactAlarms(application)
+                        },
+                    )
+                )
                 val permissionState by permissionViewModel.state.collectAsStateWithLifecycle()
+                val exactAlarmState by exactAlarmViewModel.state.collectAsStateWithLifecycle()
                 // 前台到点的提醒：由广播接收器放进事件通道，这里弹对话框。
                 val foregroundReminder by ForegroundReminderBus.task.collectAsStateWithLifecycle()
 
@@ -71,9 +83,10 @@ class MainActivity : ComponentActivity() {
                     contract = ActivityResultContracts.RequestPermission(),
                 ) { permissionViewModel.onPermissionResult() }
 
-                // 从系统通知设置页返回时刷新，用户可能刚刚手动打开了通知。
+                // 从系统设置页返回时刷新：用户可能刚刚打开了通知或精确闹钟。
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     permissionViewModel.refresh()
+                    exactAlarmViewModel.refresh()
                 }
 
                 // 轻量页面切换：editorOpen 为 true 时显示编辑页，否则显示首页。
@@ -104,6 +117,7 @@ class MainActivity : ComponentActivity() {
                     )
                     TaskEditScreen(
                         viewModel = editViewModel,
+                        exactAlarmAvailable = exactAlarmState.exactAlarmGranted,
                         onBack = { editorOpen = false },
                         onSaved = { editorOpen = false },
                     )
@@ -130,6 +144,19 @@ class MainActivity : ComponentActivity() {
                             permissionLauncher.launch(NotificationPermission.POST_NOTIFICATIONS)
                         },
                         onDismiss = permissionViewModel::onPromptDeclined,
+                    )
+                } else if (permissionState.isLoaded &&
+                    exactAlarmState.isLoaded &&
+                    !permissionState.requestInFlight &&
+                    exactAlarmState.showFirstLaunchPrompt
+                ) {
+                    // 通知权限处理完（系统框已关闭）后，再引导精确闹钟，两个引导不叠在一起。
+                    ExactAlarmPermissionDialog(
+                        onOpenSettings = {
+                            exactAlarmViewModel.onPromptAccepted()
+                            ExactAlarmPermission.openSettings(application)
+                        },
+                        onDismiss = exactAlarmViewModel::onPromptDeclined,
                     )
                 }
 

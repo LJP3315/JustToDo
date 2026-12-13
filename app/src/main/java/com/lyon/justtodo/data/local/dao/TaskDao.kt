@@ -47,13 +47,16 @@ interface TaskDao {
     suspend fun getById(id: Long): TaskEntity?
 
     /**
-     * 查询在 [until] 之前到期、且未完成未删除的任务，供启动巡检补排提醒（BR-3.7）。
-     * 已逾期的任务也会被查到，由调用方标记为「已错过」。
+     * 查询在 [until] 之前到期、且未完成、未删除、尚未提醒过的任务，供启动巡检补排提醒（BR-3.7）。
+     *
+     * `remind_state = 1` 是「已提醒」：提醒已经发出过，巡检不能把它重新排一遍，
+     * 更不能把状态降级成「已错过」。已逾期的未提醒任务仍会查到，由调用方标记为「已错过」。
      */
     @Query(
         """
         SELECT * FROM task
-        WHERE is_deleted = 0 AND status <> 2 AND due_at IS NOT NULL AND due_at <= :until
+        WHERE is_deleted = 0 AND status <> 2 AND remind_state <> 1
+            AND due_at IS NOT NULL AND due_at <= :until
         ORDER BY due_at ASC
         """
     )

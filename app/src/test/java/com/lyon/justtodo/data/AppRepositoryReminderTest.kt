@@ -143,6 +143,27 @@ class AppRepositoryReminderTest {
     }
 
     @Test
+    fun rescheduleUpcomingReminders_doesNotTouchAlreadyRemindedTasks() = runBlocking {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(
+                title = "已提醒",
+                dueAt = System.currentTimeMillis() + 30 * minute,
+                remindOffsetMin = 10,
+            )
+        )!!
+        // 提醒已经发出：状态为「已提醒」。
+        repository.consumeReminder(id)
+        scheduler.clear()
+
+        repository.rescheduleUpcomingReminders()
+
+        // 巡检不重排已提醒任务，也不能把「已提醒」降级成「已错过」（BR-3.6/3.7）。
+        assertEquals(Task.REMIND_DONE, repository.getTask(id)!!.remindState)
+        assertTrue(scheduler.scheduledTaskIds.isEmpty())
+    }
+
+    @Test
     fun consumeReminder_marksDoneAndWritesHistoryOnce() = runBlocking {
         repository.seedIfEmpty()
         val id = repository.addTask(

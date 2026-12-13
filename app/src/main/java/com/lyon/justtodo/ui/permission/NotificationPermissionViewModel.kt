@@ -20,11 +20,15 @@ import kotlinx.coroutines.launch
  * @property notificationsEnabled 当前是否真的能发出系统通知（运行时权限 + 系统通知总开关）
  * @property showFirstLaunchPrompt 是否显示首次进入时的「为什么要通知」说明弹层
  * @property showBanner 是否在首页显示「通知已关闭」常驻提示条
+ * @property requestInFlight 系统授权框是否正在展示；用于避免下一个权限引导叠在系统框上
+ * @property isLoaded 是否已完成首次状态读取；避免两个权限引导的加载顺序造成闪屏
  */
 data class NotificationPermissionUiState(
     val notificationsEnabled: Boolean = false,
     val showFirstLaunchPrompt: Boolean = false,
     val showBanner: Boolean = false,
+    val requestInFlight: Boolean = false,
+    val isLoaded: Boolean = false,
 )
 
 /**
@@ -68,12 +72,13 @@ class NotificationPermissionViewModel(
             notificationsEnabled = granted,
             showFirstLaunchPrompt = shouldAsk,
             showBanner = NotificationPermissionPolicy.shouldShowBanner(granted) && !shouldAsk,
+            isLoaded = true,
         )
     }
 
     /** 用户在说明弹层点「开启通知」：先收起弹层，随后由界面调用系统权限请求。 */
     fun onPromptAccepted() {
-        _state.update { it.copy(showFirstLaunchPrompt = false) }
+        _state.update { it.copy(showFirstLaunchPrompt = false, requestInFlight = true) }
     }
 
     /** 用户在说明弹层点「暂不」：收起弹层，改为常驻提示条。 */
@@ -88,7 +93,7 @@ class NotificationPermissionViewModel(
 
     /** 系统授权框返回（允许或拒绝）后调用，重新读取真实权限状态。 */
     fun onPermissionResult() {
-        _state.update { it.copy(showFirstLaunchPrompt = false) }
+        _state.update { it.copy(showFirstLaunchPrompt = false, requestInFlight = false) }
         refresh()
     }
 

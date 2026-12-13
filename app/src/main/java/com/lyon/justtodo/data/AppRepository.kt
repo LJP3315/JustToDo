@@ -206,7 +206,9 @@ class AppRepository(
             }
 
             ReminderTime.Result.Missed -> {
-                if (task.remindState != Task.REMIND_MISSED) {
+                // 只把「从未提醒过」的任务标记为已错过；
+                // 已经提醒过的任务保持「已提醒」，编辑标题等操作不能把它降级（BR-3.6/3.7）。
+                if (task.remindState == Task.REMIND_NOT_REMINDED) {
                     taskDao.updateRemindState(taskId, Task.REMIND_MISSED, now)
                 }
             }
@@ -282,6 +284,20 @@ class AppRepository(
     }
 
     /**
+     * 是否已经提示过「闹钟和提醒」特殊权限。
+     *
+     * 该权限无法由 App 直接弹出系统授权框，只能跳转系统设置；
+     * 用 setting 表记录「提示过」，保证每次安装最多引导一次。
+     */
+    suspend fun wasExactAlarmPermissionAsked(): Boolean =
+        settingDao.getValue(KEY_EXACT_ALARM_PERMISSION_ASKED) == VALUE_TRUE
+
+    /** 记录已经引导过「闹钟和提醒」权限。 */
+    suspend fun markExactAlarmPermissionAsked() {
+        settingDao.put(SettingEntity(KEY_EXACT_ALARM_PERMISSION_ASKED, VALUE_TRUE))
+    }
+
+    /**
      * 取默认分类 id；若种子数据还没写入完成（极端并发），兜底插入一个默认分类。
      */
     private suspend fun ensureDefaultCategoryId(now: Long): Long {
@@ -345,6 +361,9 @@ class AppRepository(
 
         /** 记录「首次进入时是否已经主动申请过通知权限」，与用户可配置的通知开关无关。 */
         private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
+
+        /** 记录「是否已经引导过精确闹钟（闹钟和提醒）权限」。 */
+        private const val KEY_EXACT_ALARM_PERMISSION_ASKED = "exact_alarm_permission_asked"
         private const val VALUE_TRUE = "true"
 
         /** 启动巡检只补排未来 48 小时内的提醒（BR-3.7）。 */
