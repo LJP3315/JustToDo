@@ -31,8 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -87,12 +89,14 @@ private const val MAX_TITLE_LENGTH = 50
  *
  * @param showNotificationBanner 通知不可用时是否显示首页提示条
  * @param onNotificationSettingsClick 点击提示条「去设置」时打开系统通知设置
+ * @param onOpenEditor 打开任务编辑页；入参为 null 表示新建，非空表示编辑对应任务
  */
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
     showNotificationBanner: Boolean = false,
     onNotificationSettingsClick: () -> Unit = {},
+    onOpenEditor: (Long?) -> Unit = {},
 ) {
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(Filter.ALL) }
@@ -106,6 +110,7 @@ fun HomeScreen(
         onDelete = viewModel::deleteTask,
         showNotificationBanner = showNotificationBanner,
         onNotificationSettingsClick = onNotificationSettingsClick,
+        onOpenEditor = onOpenEditor,
     )
 }
 
@@ -119,6 +124,7 @@ fun HomeScreen(
  * @param onDelete 删除任务（入参为任务 id）
  * @param showNotificationBanner 通知不可用时显示常驻提示条
  * @param onNotificationSettingsClick 提示条「去设置」的点击回调
+ * @param onOpenEditor 打开任务编辑页；入参为 null 表示新建，非空表示编辑对应任务
  */
 @Composable
 fun HomeContent(
@@ -130,6 +136,7 @@ fun HomeContent(
     onDelete: (Long) -> Unit,
     showNotificationBanner: Boolean = false,
     onNotificationSettingsClick: () -> Unit = {},
+    onOpenEditor: (Long?) -> Unit = {},
 ) {
     var input by remember { mutableStateOf("") }
 
@@ -197,7 +204,8 @@ fun HomeContent(
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
-                        start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp
+                        // 底部留出悬浮按钮的高度，最后一条任务不会被遮住
+                        start = 20.dp, end = 20.dp, top = 4.dp, bottom = 88.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -205,10 +213,23 @@ fun HomeContent(
                         TaskItem(
                             task = task,
                             onToggle = { onToggle(task.id) },
+                            onEdit = { onOpenEditor(task.id) },
                             onDelete = { onDelete(task.id) }
                         )
                     }
                 }
+            }
+
+            // 新建任务入口：快速输入栏只填标题，完整表单从这里进入
+            FloatingActionButton(
+                onClick = { onOpenEditor(null) },
+                containerColor = Indigo,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "新建任务")
             }
         }
 
@@ -291,8 +312,19 @@ private fun Header(done: Int, total: Int) {
     }
 }
 
+/**
+ * 单条任务卡片。
+ *
+ * 点击卡片进入编辑页；点击左侧圆圈切换完成状态；右侧保留编辑与删除入口，
+ * 让两种操作都有明确的图标提示，不依赖长按等隐藏手势。
+ */
 @Composable
-private fun TaskItem(task: Task, onToggle: () -> Unit, onDelete: () -> Unit) {
+private fun TaskItem(
+    task: Task,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val titleColor by animateColorAsState(
         if (task.isCompleted) TextSub else TextMain, label = "titleColor"
     )
@@ -307,11 +339,18 @@ private fun TaskItem(task: Task, onToggle: () -> Unit, onDelete: () -> Unit) {
     ) {
         Row(
             modifier = Modifier
-                .clickable(onClick = onToggle)
+                .clickable(onClick = onEdit)
                 .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CheckCircle(checked = task.isCompleted)
+            // 单独给圆圈加点击，避免和整行的「打开编辑页」冲突
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggle)
+            ) {
+                CheckCircle(checked = task.isCompleted)
+            }
             Spacer(Modifier.size(14.dp))
             Text(
                 text = task.title,
@@ -322,6 +361,13 @@ private fun TaskItem(task: Task, onToggle: () -> Unit, onDelete: () -> Unit) {
                     .weight(1f)
                     .padding(vertical = 10.dp)
             )
+            IconButton(onClick = onEdit) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = "编辑",
+                    tint = TextSub.copy(alpha = 0.7f)
+                )
+            }
             IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = Icons.Filled.Delete,
@@ -450,6 +496,7 @@ private fun HomeContentPreview() {
             onAdd = {},
             onToggle = {},
             onDelete = {},
+            onOpenEditor = {},
         )
     }
 }

@@ -7,12 +7,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lyon.justtodo.notification.NotificationPermission
+import com.lyon.justtodo.ui.edit.TaskEditScreen
+import com.lyon.justtodo.ui.edit.TaskEditViewModel
 import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
 import com.lyon.justtodo.ui.permission.NotificationPermissionDialog
@@ -56,13 +61,41 @@ class MainActivity : ComponentActivity() {
                     permissionViewModel.refresh()
                 }
 
-                HomeScreen(
-                    viewModel = homeViewModel,
-                    showNotificationBanner = permissionState.showBanner,
-                    onNotificationSettingsClick = {
-                        NotificationPermission.openNotificationSettings(application)
-                    },
-                )
+                // 轻量页面切换：editorOpen 为 true 时显示编辑页，否则显示首页。
+                // 暂时不引入 Navigation Compose，单 Activity 两个页面用状态切换足够。
+                var editorOpen by rememberSaveable { mutableStateOf(false) }
+                var editingTaskId by rememberSaveable { mutableStateOf(0L) }
+                // 每次打开编辑页都换一个 session key，确保拿到全新的 ViewModel，
+                // 避免上一次保存后 finished = true 的状态被复用。
+                var editorSession by rememberSaveable { mutableStateOf(0) }
+
+                if (editorOpen) {
+                    val editViewModel: TaskEditViewModel = viewModel(
+                        key = "task-edit-$editorSession",
+                        factory = TaskEditViewModel.factory(
+                            repository = application.repository,
+                            taskId = editingTaskId.takeIf { it > 0L },
+                        ),
+                    )
+                    TaskEditScreen(
+                        viewModel = editViewModel,
+                        onBack = { editorOpen = false },
+                        onSaved = { editorOpen = false },
+                    )
+                } else {
+                    HomeScreen(
+                        viewModel = homeViewModel,
+                        showNotificationBanner = permissionState.showBanner,
+                        onNotificationSettingsClick = {
+                            NotificationPermission.openNotificationSettings(application)
+                        },
+                        onOpenEditor = { taskId ->
+                            editingTaskId = taskId ?: 0L
+                            editorSession += 1
+                            editorOpen = true
+                        },
+                    )
+                }
 
                 if (permissionState.showFirstLaunchPrompt) {
                     NotificationPermissionDialog(

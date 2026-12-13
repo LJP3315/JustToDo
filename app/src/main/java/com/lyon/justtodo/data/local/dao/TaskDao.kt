@@ -23,7 +23,8 @@ interface TaskDao {
      * 观察所有未删除的任务，按首页默认顺序返回：
      * 1. 未完成在前、已完成在后；
      * 2. 未完成按到期时间升序，无到期时间的排最后；
-     * 3. 已完成按完成时间倒序。
+     * 3. 同到期时间按优先级降序（BR-1.8）；
+     * 4. 已完成按完成时间倒序。
      */
     @Query(
         """
@@ -34,6 +35,7 @@ interface TaskDao {
             CASE WHEN status = 2 THEN completed_at END DESC,
             CASE WHEN status <> 2 AND due_at IS NULL THEN 1 ELSE 0 END ASC,
             CASE WHEN status <> 2 THEN due_at END ASC,
+            CASE WHEN status <> 2 THEN priority ELSE -1 END DESC,
             id ASC
         """
     )
@@ -61,6 +63,42 @@ interface TaskDao {
     /** 软删除：只置 is_deleted = 1，并让版本号 +1。 */
     @Query("UPDATE task SET is_deleted = 1, updated_at = :now, version = version + 1 WHERE id = :id")
     suspend fun softDelete(id: Long, now: Long)
+
+    /** 恢复软删除：只把 is_deleted 改回 0，并让版本号 +1。 */
+    @Query(
+        "UPDATE task SET is_deleted = 0, updated_at = :now, version = version + 1 " +
+            "WHERE id = :id AND is_deleted = 1"
+    )
+    suspend fun restore(id: Long, now: Long): Int
+
+    /**
+     * 更新任务可编辑字段（不含状态与删除标记），并让版本号 +1。
+     * @return 受影响行数；0 表示任务不存在或已删除
+     */
+    @Query(
+        """
+        UPDATE task SET
+            title = :title,
+            note = :note,
+            category_id = :categoryId,
+            due_at = :dueAt,
+            remind_offset_min = :remindOffsetMin,
+            priority = :priority,
+            updated_at = :now,
+            version = version + 1
+        WHERE id = :id AND is_deleted = 0
+        """
+    )
+    suspend fun updateFields(
+        id: Long,
+        title: String,
+        note: String?,
+        categoryId: Long,
+        dueAt: Long?,
+        remindOffsetMin: Int?,
+        priority: Int,
+        now: Long,
+    ): Int
 
     /**
      * 新建任务并写一条 create 历史（同一事务）。
@@ -104,6 +142,54 @@ interface TaskDao {
     }
 
     /**
+     * 编辑任务并写一条 edit 历史（同一事务）。
+     *
+     * @return true 表示更新成功；任务不存在或已删除时返回 false，不写历史
+     */
+    @Transaction
+    suspend fun updateWithHistory(
+        id: Long,
+        title: String,
+        note: String?,
+        categoryId: Long,
+        dueAt: Long?,
+        remindOffsetMin: Int?,
+        priority: Int,
+        now: Long,
+    ): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        val affected = updateFields(
+            id = id,
+            title = title,
+            note = note,
+            categoryId = categoryId,
+            dueAt = dueAt,
+            remindOffsetMin = remindOffsetMin,
+            priority = priority,
+            now = now,
+        )
+        if (affected == 0) return false
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "edit",
+                fromValue = snapshotOf(task),
+                toValue = snapshotOf(
+                    title = title,
+                    note = note,
+                    categoryId = categoryId,
+                    dueAt = dueAt,
+                    remindOffsetMin = remindOffsetMin,
+                    priority = priority,
+                ),
+                changedAt = now,
+            )
+        )
+        return true
+    }
+
+    /**
      * 软删除任务并写一条 delete 历史（同一事务）。
      * 已删除的任务直接返回，避免重复写历史。
      */
@@ -122,4 +208,48 @@ interface TaskDao {
             )
         )
     }
+
+    /**
+     * 恢复软删除任务并写一条 restore 历史（同一事务）。
+     *
+     * @return true 表示恢复成功；任务不存在或未删除时返回 false
+     */
+    @Transaction
+    suspend fun restoreWithHistory(id: Long, now: Long): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 0) return false
+        if (restore(id, now) == 0) return false
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "restore",
+                fromValue = "1",
+                toValue = "0",
+                changedAt = now,
+            )
+        )
+        return true
+    }
 }
+
+/** 编辑历史的前值快照：只记录用户可编辑的字段，便于详情页展示。 */
+private fun snapshotOf(task: TaskEntity): String = snapshotOf(
+    title = task.title,
+    note = task.note,
+    categoryId = task.categoryId,
+    dueAt = task.dueAt,
+    remindOffsetMin = task.remindOffsetMin,
+    priority = task.priority,
+)
+
+/** 编辑历史的后值快照，格式与 [snapshotOf] 保持一致。 */
+private fun snapshotOf(
+    title: String,
+    note: String?,
+    categoryId: Long,
+    dueAt: Long?,
+    remindOffsetMin: Int?,
+    priority: Int,
+): String =
+    "title=$title; note=${note.orEmpty()}; categoryId=$categoryId; " +
+        "dueAt=${dueAt ?: "null"}; remindOffsetMin=${remindOffsetMin ?: "null"}; priority=$priority"
