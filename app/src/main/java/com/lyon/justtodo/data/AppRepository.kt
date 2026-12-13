@@ -35,6 +35,10 @@ class AppRepository(database: AppDatabase) {
     suspend fun getCategories(): List<Category> =
         categoryDao.getAll().map { it.toDomain() }
 
+    /** 观察可见分类，供首页列表显示分类标签；数据库变化时自动刷新。 */
+    fun observeCategories(): Flow<List<Category>> =
+        categoryDao.observeVisible().map { entities -> entities.map { it.toDomain() } }
+
     /**
      * 新建任务（完整表单）。
      *

@@ -65,6 +65,7 @@ import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.ui.theme.Bg
 import com.lyon.justtodo.ui.theme.CardBg
 import com.lyon.justtodo.ui.theme.Indigo
+import com.lyon.justtodo.ui.theme.PriorityStyle
 import com.lyon.justtodo.ui.theme.TextMain
 import com.lyon.justtodo.ui.theme.TextSub
 import java.time.LocalDate
@@ -292,20 +293,20 @@ fun TaskEditScreen(
                     SectionTitle("优先级")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PriorityOption(
-                            label = "低",
-                            color = Color(0xFF607D8B),
+                            label = PriorityStyle.labelOf(Task.PRIORITY_LOW),
+                            color = PriorityStyle.colorOf(Task.PRIORITY_LOW),
                             selected = state.priority == Task.PRIORITY_LOW,
                             onClick = { viewModel.onPriorityChange(Task.PRIORITY_LOW) },
                         )
                         PriorityOption(
-                            label = "中",
-                            color = Color(0xFFF57C00),
+                            label = PriorityStyle.labelOf(Task.PRIORITY_MEDIUM),
+                            color = PriorityStyle.colorOf(Task.PRIORITY_MEDIUM),
                             selected = state.priority == Task.PRIORITY_MEDIUM,
                             onClick = { viewModel.onPriorityChange(Task.PRIORITY_MEDIUM) },
                         )
                         PriorityOption(
-                            label = "高",
-                            color = Color(0xFFD32F2F),
+                            label = PriorityStyle.labelOf(Task.PRIORITY_HIGH),
+                            color = PriorityStyle.colorOf(Task.PRIORITY_HIGH),
                             selected = state.priority == Task.PRIORITY_HIGH,
                             onClick = { viewModel.onPriorityChange(Task.PRIORITY_HIGH) },
                         )
