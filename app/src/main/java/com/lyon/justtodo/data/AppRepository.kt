@@ -140,6 +140,32 @@ class AppRepository(
     }
 
     /**
+     * 把任务标记为已完成（用于通知/弹窗上的「完成」按钮）。
+     *
+     * 与 [toggleTask] 不同：已经完成的任务不会被重开。
+     *
+     * @return true 表示本次确实完成了任务
+     */
+    suspend fun completeTask(id: Long): Boolean {
+        val completed = taskDao.markCompletedWithHistory(id, System.currentTimeMillis())
+        if (completed) reminderScheduler?.cancel(id)
+        return completed
+    }
+
+    /**
+     * 稍后提醒：把提醒推迟 [delayMillis]（默认 10 分钟）并写 snooze 历史。
+     *
+     * @return true 表示已重新排好提醒
+     */
+    suspend fun snoozeTask(id: Long, delayMillis: Long = SNOOZE_DELAY_MILLIS): Boolean {
+        val scheduler = reminderScheduler ?: return false
+        val now = System.currentTimeMillis()
+        if (!taskDao.snoozeWithHistory(id, now, SNOOZE_REMARK)) return false
+        scheduler.scheduleAt(id, now + delayMillis)
+        return true
+    }
+
+    /**
      * 闹钟到点后领取一次提醒。
      *
      * @return 需要展示通知的任务；任务已删除、已完成或已提醒过时返回 null
@@ -323,5 +349,11 @@ class AppRepository(
 
         /** 启动巡检只补排未来 48 小时内的提醒（BR-3.7）。 */
         private const val RESCHEDULE_WINDOW_MILLIS = 48 * 60 * 60 * 1000L
+
+        /** 「稍后提醒」默认推迟 10 分钟（AC-3.7）。 */
+        private const val SNOOZE_DELAY_MILLIS = 10 * 60 * 1000L
+
+        /** 稍后提醒写入历史时的备注文案。 */
+        private const val SNOOZE_REMARK = "稍后 10 分钟"
     }
 }

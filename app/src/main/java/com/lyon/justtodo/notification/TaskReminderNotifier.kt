@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.lyon.justtodo.MainActivity
@@ -49,9 +50,42 @@ object TaskReminderNotifier {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
+            // 通知上的快捷操作：完成 / 稍后 10 分钟（AC-3.7）。
+            .addAction(
+                R.drawable.ic_notification,
+                context.getString(R.string.notification_action_complete),
+                actionPendingIntent(context, task.id, TaskReminderActionReceiver.ACTION_COMPLETE),
+            )
+            .addAction(
+                R.drawable.ic_notification,
+                context.getString(R.string.notification_action_snooze),
+                actionPendingIntent(context, task.id, TaskReminderActionReceiver.ACTION_SNOOZE),
+            )
             .build()
 
         NotificationManagerCompat.from(context).notify(task.id.toInt(), notification)
+    }
+
+    /**
+     * 通知按钮的 PendingIntent。
+     *
+     * action 与 data 都不同，即使 requestCode 相同，系统也会把它们当成不同的 Intent。
+     */
+    private fun actionPendingIntent(
+        context: Context,
+        taskId: Long,
+        action: String,
+    ): PendingIntent {
+        val intent = Intent(context, TaskReminderActionReceiver::class.java)
+            .setAction(action)
+            .setData(Uri.parse("justtodo://reminder/$taskId/$action"))
+            .putExtra(TaskReminderReceiver.EXTRA_TASK_ID, taskId)
+        return PendingIntent.getBroadcast(
+            context,
+            taskId.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     /** 毫秒时间戳 → 「MM-dd HH:mm」；没有到期时间时返回空串。 */

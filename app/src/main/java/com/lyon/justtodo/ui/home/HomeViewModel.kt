@@ -51,6 +51,16 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    /** 提醒弹窗/通知上的「完成」：直接完成，不会把已完成任务重开。 */
+    fun completeTask(id: Long) {
+        viewModelScope.launch { repository.completeTask(id) }
+    }
+
+    /** 提醒弹窗/通知上的「稍后 10 分钟」。 */
+    fun snoozeTask(id: Long) {
+        viewModelScope.launch { repository.snoozeTask(id) }
+    }
+
     companion object {
         /** 手动依赖注入的工厂：把 Repository 传给 ViewModel。 */
         fun factory(repository: AppRepository): ViewModelProvider.Factory = viewModelFactory {

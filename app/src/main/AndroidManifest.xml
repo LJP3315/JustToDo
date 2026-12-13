@@ -38,6 +38,11 @@
             android:name=".notification.TaskReminderReceiver"
             android:exported="false" />
 
+        <!-- 系统通知上「完成」「稍后 10 分钟」按钮的接收器。 -->
+        <receiver
+            android:name=".notification.TaskReminderActionReceiver"
+            android:exported="false" />
+
         <!-- 开机广播由系统发出，重新登记未来提醒。 -->
         <receiver
             android:name=".notification.BootCompletedReceiver"

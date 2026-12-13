@@ -283,6 +283,60 @@ interface TaskDao {
         )
         return task
     }
+
+    /**
+     * 把任务标记为已完成并写一条 status 历史（同一事务）。
+     *
+     * 与 [toggleStatusWithHistory] 不同：已完成的任务不会被「重开」，
+     * 适合通知/弹窗上「完成」按钮的语义。
+     *
+     * @return true 表示本次确实完成了任务；任务不存在、已删除或已完成时返回 false
+     */
+    @Transaction
+    suspend fun markCompletedWithHistory(id: Long, now: Long): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        if (task.status == TaskStatus.COMPLETED) return false
+
+        updateStatus(id = id, status = TaskStatus.COMPLETED, completedAt = now, now = now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "status",
+                fromValue = task.status.toString(),
+                toValue = TaskStatus.COMPLETED.toString(),
+                changedAt = now,
+            )
+        )
+        return true
+    }
+
+    /**
+     * 稍后提醒：把提醒状态恢复为「未提醒」并写一条 snooze 历史（同一事务）。
+     *
+     * 真正的闹钟登记由调用方在事务成功后完成，避免事务里调用系统服务。
+     *
+     * @return true 表示可以重新排提醒；任务不存在、已删除或已完成时返回 false
+     */
+    @Transaction
+    suspend fun snoozeWithHistory(id: Long, now: Long, remark: String?): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        if (task.status == TaskStatus.COMPLETED) return false
+
+        updateRemindState(id, Task.REMIND_NOT_REMINDED, now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = "snooze",
+                fromValue = task.remindState.toString(),
+                toValue = Task.REMIND_NOT_REMINDED.toString(),
+                changedAt = now,
+                remark = remark,
+            )
+        )
+        return true
+    }
 }
 
 /** 编辑历史的前值快照：只记录用户可编辑的字段，便于详情页展示。 */

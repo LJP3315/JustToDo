@@ -35,25 +35,34 @@ class AlarmReminderScheduler(context: Context) : ReminderScheduler {
             nowMillis = System.currentTimeMillis(),
         )
         if (result is ReminderTime.Result.Scheduled) {
-            val pendingIntent = pendingIntent(task.id)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                !alarmManager.canScheduleExactAlarms()
-            ) {
-                // 没有精确闹钟权限时降级：仍会响，但系统可能为了省电推迟几分钟。
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    result.triggerAt,
-                    pendingIntent,
-                )
-            } else {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    result.triggerAt,
-                    pendingIntent,
-                )
-            }
+            setAlarm(result.triggerAt, pendingIntent(task.id))
         }
         return result
+    }
+
+    override fun scheduleAt(taskId: Long, triggerAt: Long) {
+        cancel(taskId)
+        setAlarm(triggerAt, pendingIntent(taskId))
+    }
+
+    /** 按是否拥有精确闹钟权限选择精确或降级闹钟。 */
+    private fun setAlarm(triggerAt: Long, pendingIntent: PendingIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !alarmManager.canScheduleExactAlarms()
+        ) {
+            // 没有精确闹钟权限时降级：仍会响，但系统可能为了省电推迟几分钟。
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingIntent,
+            )
+        } else {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerAt,
+                pendingIntent,
+            )
+        }
     }
 
     override fun cancel(taskId: Long) {

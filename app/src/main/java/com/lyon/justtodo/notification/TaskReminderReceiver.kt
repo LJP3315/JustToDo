@@ -27,7 +27,13 @@ class TaskReminderReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val task = application.repository.consumeReminder(taskId) ?: return@launch
-                TaskReminderNotifier.show(context, task)
+                if (AppVisibility.isForeground) {
+                    // 应用正在前台：弹应用内对话框，不再重复发系统通知。
+                    ForegroundReminderBus.show(task)
+                } else {
+                    // 应用在后台：走系统通知，通知上带「完成」「稍后 10 分钟」按钮。
+                    TaskReminderNotifier.show(context, task)
+                }
             } finally {
                 pendingResult.finish()
             }

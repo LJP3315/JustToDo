@@ -4,12 +4,14 @@ import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.domain.reminder.ReminderScheduler
 import com.lyon.justtodo.domain.reminder.ReminderTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -168,11 +170,66 @@ class AppRepositoryReminderTest {
         assertNull(repository.consumeReminder(id))
     }
 
+    @Test
+    fun completeTask_marksCompletedAndCancelsReminder() = runBlocking {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(title = "任务", dueAt = System.currentTimeMillis() + 30 * minute)
+        )!!
+        scheduler.clear()
+
+        assertTrue(repository.completeTask(id))
+
+        val task = repository.getTask(id)!!
+        assertEquals(TaskStatus.COMPLETED, task.status)
+        assertNotNull(task.completedAt)
+        assertTrue(scheduler.cancelledTaskIds.contains(id))
+        // 已完成的任务再点「完成」不会被重开
+        assertFalse(repository.completeTask(id))
+        assertEquals(TaskStatus.COMPLETED, repository.getTask(id)!!.status)
+    }
+
+    @Test
+    fun snoozeTask_resetsRemindStateSchedulesTenMinutesLaterAndWritesHistory() = runBlocking {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(title = "任务", dueAt = System.currentTimeMillis() + 30 * minute)
+        )!!
+        // 模拟提醒已经发出（状态变为已提醒）
+        repository.consumeReminder(id)
+        scheduler.clear()
+        val before = System.currentTimeMillis()
+
+        assertTrue(repository.snoozeTask(id))
+
+        assertEquals(Task.REMIND_NOT_REMINDED, repository.getTask(id)!!.remindState)
+        val (snoozedTaskId, triggerAt) = scheduler.scheduledAt.single()
+        assertEquals(id, snoozedTaskId)
+        assertTrue(triggerAt >= before + 10 * minute)
+        val history = db.taskHistoryDao().observeForTask(id).first()
+        assertTrue(history.any { it.changeType == "snooze" && it.remark == "稍后 10 分钟" })
+    }
+
+    @Test
+    fun snoozeTask_forCompletedTask_returnsFalse() = runBlocking {
+        repository.seedIfEmpty()
+        val id = repository.addTask(
+            TaskDraft(title = "任务", dueAt = System.currentTimeMillis() + 30 * minute)
+        )!!
+        repository.completeTask(id)
+
+        assertFalse(repository.snoozeTask(id))
+        assertTrue(scheduler.scheduledAt.isEmpty())
+    }
+
     /** 记录调用情况的假调度器；触发时刻复用真实计算逻辑。 */
     private class FakeReminderScheduler : ReminderScheduler {
 
         val scheduledTaskIds = mutableListOf<Long>()
         val cancelledTaskIds = mutableListOf<Long>()
+
+        /** scheduleAt 的记录：任务 id 与目标触发时刻。 */
+        val scheduledAt = mutableListOf<Pair<Long, Long>>()
         var lastScheduledDueAt: Long? = null
 
         override fun schedule(task: Task, defaultOffsetMin: Int): ReminderTime.Result {
@@ -186,6 +243,10 @@ class AppRepositoryReminderTest {
             )
         }
 
+        override fun scheduleAt(taskId: Long, triggerAt: Long) {
+            scheduledAt += taskId to triggerAt
+        }
+
         override fun cancel(taskId: Long) {
             cancelledTaskIds += taskId
         }
@@ -193,6 +254,7 @@ class AppRepositoryReminderTest {
         fun clear() {
             scheduledTaskIds.clear()
             cancelledTaskIds.clear()
+            scheduledAt.clear()
             lastScheduledDueAt = null
         }
     }

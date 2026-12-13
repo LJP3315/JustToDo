@@ -17,6 +17,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lyon.justtodo.notification.AppVisibility
+import com.lyon.justtodo.notification.ForegroundReminderBus
 import com.lyon.justtodo.notification.NotificationPermission
 import com.lyon.justtodo.ui.edit.TaskEditScreen
 import com.lyon.justtodo.ui.edit.TaskEditViewModel
@@ -24,6 +26,7 @@ import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
 import com.lyon.justtodo.ui.permission.NotificationPermissionDialog
 import com.lyon.justtodo.ui.permission.NotificationPermissionViewModel
+import com.lyon.justtodo.ui.reminder.ReminderDialog
 import com.lyon.justtodo.ui.theme.JustToDoTheme
 
 /**
@@ -60,6 +63,8 @@ class MainActivity : ComponentActivity() {
                     )
                 )
                 val permissionState by permissionViewModel.state.collectAsStateWithLifecycle()
+                // 前台到点的提醒：由广播接收器放进事件通道，这里弹对话框。
+                val foregroundReminder by ForegroundReminderBus.task.collectAsStateWithLifecycle()
 
                 // 系统授权框必须挂在 Activity 上；结果回调里再读一次真实状态。
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -127,6 +132,28 @@ class MainActivity : ComponentActivity() {
                         onDismiss = permissionViewModel::onPromptDeclined,
                     )
                 }
+
+                // 应用在前台时到点：弹应用内对话框，而不是发系统通知（BR-3.6）。
+                foregroundReminder?.let { task ->
+                    ReminderDialog(
+                        task = task,
+                        onComplete = {
+                            homeViewModel.completeTask(task.id)
+                            ForegroundReminderBus.dismiss()
+                        },
+                        onSnooze = {
+                            homeViewModel.snoozeTask(task.id)
+                            ForegroundReminderBus.dismiss()
+                        },
+                        onView = {
+                            editingTaskId = task.id
+                            editorSession += 1
+                            editorOpen = true
+                            ForegroundReminderBus.dismiss()
+                        },
+                        onDismiss = ForegroundReminderBus::dismiss,
+                    )
+                }
             }
         }
     }
@@ -136,6 +163,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 提醒接收器据此决定「弹应用内对话框」还是「发系统通知」。
+        AppVisibility.onStart()
+    }
+
+    override fun onStop() {
+        AppVisibility.onStop()
+        super.onStop()
     }
 
     /**

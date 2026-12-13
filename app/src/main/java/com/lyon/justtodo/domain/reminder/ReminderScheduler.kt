@@ -20,6 +20,13 @@ interface ReminderScheduler {
      */
     fun schedule(task: Task, defaultOffsetMin: Int): ReminderTime.Result
 
+    /**
+     * 在指定时刻直接登记一次提醒，用于「稍后 10 分钟」。
+     *
+     * 同样会先取消该任务已有的提醒，保证一条任务只留一个待触发闹钟。
+     */
+    fun scheduleAt(taskId: Long, triggerAt: Long)
+
     /** 取消该任务所有待触发的提醒。 */
     fun cancel(taskId: Long)
 }
