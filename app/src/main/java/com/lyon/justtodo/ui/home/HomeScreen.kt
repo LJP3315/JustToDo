@@ -41,6 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +84,7 @@ import com.lyon.justtodo.ui.theme.TextMain
 import com.lyon.justtodo.ui.theme.TextSub
 import com.lyon.justtodo.ui.theme.Violet
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 列表筛选条件。 */
 enum class Filter(val label: String) {
@@ -91,6 +97,7 @@ enum class Filter(val label: String) {
  * 首页：把 ViewModel 里的数据库数据渲染成界面。
  *
  * 无状态内容放在 [HomeContent]，方便预览与后续做 UI 测试。
+ * 删除采用软删除，删除后弹出 5 秒可撤销的 Snackbar（BR-1.6）。
  *
  * @param showNotificationBanner 通知不可用时是否显示首页提示条
  * @param onNotificationSettingsClick 点击提示条「去设置」时打开系统通知设置
@@ -107,16 +114,50 @@ fun HomeScreen(
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(Filter.ALL) }
 
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    // 每次删除递增；旧 Snackbar 的 5 秒计时器据此失效，避免误关掉后来的提示。
+    var undoGeneration by remember { mutableLongStateOf(0L) }
+
+    val deleteWithUndo: (Long) -> Unit = { id ->
+        val title = tasks.firstOrNull { it.id == id }?.title ?: "任务"
+        viewModel.deleteTask(id)
+        undoGeneration += 1
+        val generation = undoGeneration
+        // 新删除立即顶掉上一条提示，避免 Material3 的 Snackbar 排队导致
+        // 第二条提示只剩很短的展示时间。
+        snackbarHostState.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "已删除「$title」",
+                actionLabel = "撤销",
+                withDismissAction = true,
+                duration = SnackbarDuration.Indefinite,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.restoreTask(id)
+            }
+        }
+        // Material3 没有精确 5 秒的时长选项，用 Indefinite + 手动 dismiss 满足 BR-1.6。
+        scope.launch {
+            delay(UNDO_WINDOW_MILLIS)
+            if (generation == undoGeneration) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+            }
+        }
+    }
+
     HomeContent(
         tasks = tasks,
         categories = categories,
         filter = filter,
         onFilterChange = { filter = it },
         onToggle = viewModel::toggleTask,
-        onDelete = viewModel::deleteTask,
+        onDelete = deleteWithUndo,
         showNotificationBanner = showNotificationBanner,
         onNotificationSettingsClick = onNotificationSettingsClick,
         onOpenEditor = onOpenEditor,
+        snackbarHostState = snackbarHostState,
     )
 }
 
@@ -134,6 +175,7 @@ fun HomeScreen(
  * @param showNotificationBanner 通知不可用时显示常驻提示条
  * @param onNotificationSettingsClick 提示条「去设置」的点击回调
  * @param onOpenEditor 打开任务编辑页；入参为 null 表示新建，非空表示编辑对应任务
+ * @param snackbarHostState 删除撤销 Snackbar 的宿主状态
  */
 @Composable
 fun HomeContent(
@@ -146,6 +188,7 @@ fun HomeContent(
     showNotificationBanner: Boolean = false,
     onNotificationSettingsClick: () -> Unit = {},
     onOpenEditor: (Long?) -> Unit = {},
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     var completedExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -313,6 +356,14 @@ fun HomeContent(
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "新建任务")
             }
+
+            // 删除撤销提示：停在 FAB 上方，避免遮挡新建按钮
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+            )
         }
     }
 }
@@ -744,3 +795,6 @@ private fun HomeContentPreview() {
         )
     }
 }
+
+/** 删除后的撤销窗口：5 秒（BR-1.6）。 */
+private const val UNDO_WINDOW_MILLIS = 5_000L

@@ -46,9 +46,14 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
         viewModelScope.launch { repository.toggleTask(id) }
     }
 
-    /** 删除任务（软删除，可后续做撤销）。 */
+    /** 删除任务（软删除，界面移除后仍可在 5 秒内撤销）。 */
     fun deleteTask(id: Long) {
         viewModelScope.launch { repository.deleteTask(id) }
+    }
+
+    /** 撤销删除：把软删除的任务恢复为可见，任务回到原来的排序位置。 */
+    fun restoreTask(id: Long) {
+        viewModelScope.launch { repository.restoreTask(id) }
     }
 
     companion object {

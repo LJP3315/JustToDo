@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -62,5 +63,24 @@ class HomeViewModelTest {
 
         val completed = viewModel.tasks.first { it.isNotEmpty() && it.single().isCompleted }.single()
         assertTrue(completed.isCompleted)
+    }
+
+    @Test
+    fun deleteThenRestoreTask_returnsTaskToVisibleList() = runTest(dispatcher) {
+        viewModel.addTask("买菜")
+        advanceUntilIdle()
+        val id = viewModel.tasks.first { it.isNotEmpty() }.single().id
+
+        viewModel.deleteTask(id)
+        advanceUntilIdle()
+        // 软删除后首页立刻看不到该任务
+        assertTrue(viewModel.tasks.first { it.isEmpty() }.isEmpty())
+
+        viewModel.restoreTask(id)
+        advanceUntilIdle()
+        // 撤销后任务恢复，且仍保持未完成状态
+        val restored = viewModel.tasks.first { it.isNotEmpty() }.single()
+        assertEquals("买菜", restored.title)
+        assertFalse(restored.isCompleted)
     }
 }
