@@ -4,7 +4,10 @@ import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.entity.CategoryEntity
 import com.lyon.justtodo.data.local.entity.SettingEntity
 import com.lyon.justtodo.data.local.entity.TaskEntity
+import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.Task
+import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -12,7 +15,7 @@ import kotlinx.coroutines.flow.map
  * 任务读写入口（data 层）。
  *
  * 所有写操作都走 DAO 里的事务方法，保证「任务变更 + 历史记录」原子生效；
- * UI 层只拿到领域模型 [Task]，不接触 Room 实体。
+ * UI 层只拿到领域模型 [Task] / [Category]，不接触 Room 实体。
  */
 class AppRepository(database: AppDatabase) {
 
@@ -24,25 +27,79 @@ class AppRepository(database: AppDatabase) {
     fun observeTasks(): Flow<List<Task>> =
         taskDao.observeTasks().map { entities -> entities.map { it.toDomain() } }
 
+    /** 按 id 读取单条任务；已软删除的任务对界面不可见。 */
+    suspend fun getTask(id: Long): Task? =
+        taskDao.getById(id)?.takeIf { it.isDeleted == 0 }?.toDomain()
+
+    /** 读取全部分类，供编辑页的分类选择器使用。 */
+    suspend fun getCategories(): List<Category> =
+        categoryDao.getAll().map { it.toDomain() }
+
     /**
-     * 新建任务。
+     * 新建任务（完整表单）。
      *
-     * 分类暂不提供选择入口，统一挂到默认分类（排序最靠前的分类）；
-     * 标题去空白后为空则忽略，超过 50 字自动截断（表 6-2 约束）。
+     * 标题去空白后为空则忽略；超过 50 字自动截断（表 6-2 约束）。
+     * 分类 id 为 0 时挂到默认分类，保证任何入口都能建出合法任务。
+     *
+     * @return 新任务 id；标题为空时返回 null
      */
-    suspend fun addTask(title: String) {
-        val text = title.trim().take(MAX_TITLE_LENGTH)
-        if (text.isEmpty()) return
+    suspend fun addTask(draft: TaskDraft): Long? {
+        val text = draft.title.trim().take(MAX_TITLE_LENGTH)
+        if (text.isEmpty()) return null
         val now = System.currentTimeMillis()
-        val categoryId = ensureDefaultCategoryId(now)
-        taskDao.createWithHistory(
+        val categoryId = if (draft.categoryId > 0) {
+            draft.categoryId
+        } else {
+            ensureDefaultCategoryId(now)
+        }
+        return taskDao.createWithHistory(
             TaskEntity(
                 title = text,
+                note = draft.note?.take(MAX_NOTE_LENGTH),
                 categoryId = categoryId,
+                dueAt = draft.dueAt,
+                remindOffsetMin = draft.remindOffsetMin,
+                priority = draft.priority,
+                status = TaskStatus.NOT_STARTED,
                 createdAt = now,
                 updatedAt = now,
             ),
             now,
+        )
+    }
+
+    /**
+     * 快速新建：只填标题，其余字段使用默认值。
+     * 对应首页底部的快速输入栏。
+     */
+    suspend fun addTask(title: String) {
+        addTask(TaskDraft(title = title))
+    }
+
+    /**
+     * 编辑已有任务。
+     *
+     * @return true 表示保存成功；任务不存在、已删除或标题为空时返回 false
+     */
+    suspend fun updateTask(draft: TaskDraft): Boolean {
+        val id = draft.id ?: return false
+        val text = draft.title.trim().take(MAX_TITLE_LENGTH)
+        if (text.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        val categoryId = if (draft.categoryId > 0) {
+            draft.categoryId
+        } else {
+            ensureDefaultCategoryId(now)
+        }
+        return taskDao.updateWithHistory(
+            id = id,
+            title = text,
+            note = draft.note?.take(MAX_NOTE_LENGTH),
+            categoryId = categoryId,
+            dueAt = draft.dueAt,
+            remindOffsetMin = draft.remindOffsetMin,
+            priority = draft.priority,
+            now = now,
         )
     }
 
@@ -55,6 +112,14 @@ class AppRepository(database: AppDatabase) {
     suspend fun deleteTask(id: Long) {
         taskDao.softDeleteWithHistory(id, System.currentTimeMillis())
     }
+
+    /** 撤销软删除，并记录恢复历史。 */
+    suspend fun restoreTask(id: Long): Boolean =
+        taskDao.restoreWithHistory(id, System.currentTimeMillis())
+
+    /** 读取设置里的默认提醒提前量（分钟）；未设置时按 0 处理。 */
+    suspend fun getDefaultRemindOffsetMin(): Int =
+        settingDao.getValue(KEY_DEFAULT_REMIND_OFFSET)?.toIntOrNull() ?: 0
 
     /**
      * 首次安装时写入内置分类与默认设置。
@@ -139,15 +204,37 @@ class AppRepository(database: AppDatabase) {
     private fun TaskEntity.toDomain(): Task = Task(
         id = id,
         title = title,
+        note = note,
         status = status,
         priority = priority,
         dueAt = dueAt,
+        remindOffsetMin = remindOffsetMin,
+        remindState = remindState,
         categoryId = categoryId,
+        completedAt = completedAt,
+        repeatRule = repeatRule,
+        repeatParentId = repeatParentId,
+        version = version,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+
+    /** Room 实体 → 分类领域模型。 */
+    private fun CategoryEntity.toDomain(): Category = Category(
+        id = id,
+        name = name,
+        color = color,
+        sortOrder = sortOrder,
+        isBuiltin = isBuiltin == 1,
     )
 
     companion object {
         /** 标题最大长度，对应表 6-2 的 1～50 字约束。 */
         private const val MAX_TITLE_LENGTH = 50
+
+        /** 备注最大长度，对应表 6-2 的 ≤ 500 字约束。 */
+        private const val MAX_NOTE_LENGTH = 500
+
         private const val DEFAULT_CATEGORY_NAME = "工作"
 
         private const val CATEGORY_COLOR_WORK = 0xFF5B5BD6.toInt()
