@@ -77,7 +77,7 @@ class TaskStatsCalculatorTest {
         assertEquals(1, stats.overdueCount)
         // 本周到期：T-01/02/03/05/07/10；T-04、T-06 在上周，T-08 在下周一，T-09 无到期
         assertEquals(6, stats.weekDueCount)
-        // 本周完成：T-05/07/10；T-06 上周完成不计入
+        // 本周到期且已完成：T-05/07/10；T-06 上周到期（上周完成），不在分母也不在分子
         assertEquals(3, stats.weekCompletedCount)
         assertEquals(50, stats.weekCompletionRatePercent)
     }
@@ -91,21 +91,22 @@ class TaskStatsCalculatorTest {
     }
 
     @Test
-    fun calculate_completedLastWeekNotCountedInWeekCompleted() {
+    fun calculate_weekCompleted_onlyCountsTasksDueThisWeek() {
         val tasks = listOf(
             task(
                 1, "上周完成", millisOf(2026, 12, 6, 21, 0),
                 status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 6, 22, 10),
             ),
             task(
-                2, "周日 23:59 完成", null,
-                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 13, 23, 59),
+                2, "本周完成但无到期时间", null,
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 8, 10, 0),
             ),
         )
 
         val stats = TaskStatsCalculator.calculate(tasks, now, zone)
 
-        assertEquals(1, stats.weekCompletedCount)
+        // 分子是分母的子集：到期不在本周的任务不进入本周完成数
+        assertEquals(0, stats.weekCompletedCount)
         assertEquals(0, stats.weekDueCount)
         // 分母为 0 时按 0% 处理，不出现除零或 Infinity
         assertEquals(0, stats.weekCompletionRatePercent)
@@ -118,21 +119,25 @@ class TaskStatsCalculatorTest {
                 1, "本周一 00:00 到期", millisOf(2026, 12, 7, 0, 0),
                 status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 7, 0, 0),
             ),
-            task(2, "下周一 00:00 到期", millisOf(2026, 12, 14, 0, 0)),
             task(
-                3, "本周结束前 1 分钟完成", null,
-                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 13, 23, 59),
+                2, "下周一 00:00 到期", millisOf(2026, 12, 14, 0, 0),
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 14, 0, 0),
             ),
             task(
-                4, "下周一 00:00 完成", null,
-                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 14, 0, 0),
+                3, "上周日 23:59 到期", millisOf(2026, 12, 6, 23, 59),
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 7, 9, 0),
+            ),
+            task(
+                4, "无到期时间", null,
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 13, 23, 59),
             ),
         )
 
         val stats = TaskStatsCalculator.calculate(tasks, now, zone)
 
+        // 仅 T1 落在 [本周一 00:00, 下周一 00:00)，且已完成
         assertEquals(1, stats.weekDueCount)
-        assertEquals(2, stats.weekCompletedCount)
+        assertEquals(1, stats.weekCompletedCount)
     }
 
     @Test
@@ -192,18 +197,52 @@ class TaskStatsCalculatorTest {
     }
 
     @Test
-    fun calculate_completedThisWeekWithDueOutsideWeek_countsOnlyNumerator() {
-        // 到期在上周但本周完成：计入本周完成数，不计入本周到期数
+    fun calculate_manyCompletedThisWeekDueOutsideWeek_rateNeverExceeds100() {
+        // 回归用例（用户反馈完成率 900%）：上周及更早到期的遗留任务本周被补完，
+        // 这些任务不在本周分母里，也不能进入分子，否则完成率会突破 100%。
         val tasks = listOf(
             task(
                 1, "上周到期本周完成", millisOf(2026, 12, 6, 10, 0),
                 status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 8, 10, 0),
             ),
+            task(
+                2, "上上周到期本周完成", millisOf(2026, 12, 1, 10, 0),
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 9, 9, 0),
+            ),
+            task(
+                3, "无到期时间本周完成", null,
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 9, 10, 0),
+            ),
+            task(
+                4, "本周到期已完成", millisOf(2026, 12, 9, 18, 0),
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 9, 11, 0),
+            ),
         )
 
         val stats = TaskStatsCalculator.calculate(tasks, now, zone)
 
-        assertEquals(0, stats.weekDueCount)
+        assertEquals(1, stats.weekDueCount)
         assertEquals(1, stats.weekCompletedCount)
+        assertEquals(100, stats.weekCompletionRatePercent)
+    }
+
+    @Test
+    fun calculate_weekCompletionRate_neverExceeds100ForAnyStatusMix() {
+        // 本周到期的任务全部已完成 → 上限恰为 100%，不会因历史补完而溢出
+        val tasks = (1..5).map { id ->
+            task(
+                id.toLong(), "本周任务 $id", millisOf(2026, 12, 8, 10, 0),
+                status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 8, 9, 0),
+            )
+        } + task(
+            99, "陈年逾期任务", millisOf(2026, 11, 20, 10, 0),
+            status = TaskStatus.COMPLETED, completedAt = millisOf(2026, 12, 9, 8, 0),
+        )
+
+        val stats = TaskStatsCalculator.calculate(tasks, now, zone)
+
+        assertEquals(5, stats.weekDueCount)
+        assertEquals(5, stats.weekCompletedCount)
+        assertEquals(100, stats.weekCompletionRatePercent)
     }
 }
