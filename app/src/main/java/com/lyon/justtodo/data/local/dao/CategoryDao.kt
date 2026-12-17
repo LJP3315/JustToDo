@@ -89,6 +89,10 @@ interface CategoryDao {
     @Query("DELETE FROM category WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    /** 清空全部分类（清空数据 / 注入基线数据时使用，调用方需先清空任务）。 */
+    @Query("DELETE FROM category")
+    suspend fun deleteAll()
+
     /** 查询分类下未删除任务的 id，用于写迁移历史。 */
     @Query("SELECT id FROM task WHERE category_id = :categoryId AND is_deleted = 0")
     suspend fun getVisibleTaskIdsInCategory(categoryId: Long): List<Long>

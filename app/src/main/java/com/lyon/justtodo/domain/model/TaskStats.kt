@@ -15,7 +15,8 @@ import kotlin.math.roundToInt
  * - [overdueCount] 逾期：未完成且到期时间早于当前时刻的任务数（BR-4.3 派生字段）；
  * - [weekDueCount] 本周到期：到期时间落在本地自然周（周一 00:00 至下周一 00:00）的任务数，
  *   已完成的任务也计入分母；上周逾期任务不属于本周到期；
- * - [weekCompletedCount] 本周完成：完成时间落在本周的任务数（即使到期时间不在本周）。
+ * - [weekCompletedCount] 本周到期且已完成的任务数：分子是分母的子集，
+ *   保证完成率恒不超过 100%；到期在上周但本周才完成的任务不计入（只算逾期/完成历史）。
  */
 data class TaskStats(
     val todayDueCount: Int = 0,
@@ -60,12 +61,12 @@ object TaskStatsCalculator {
             if (dueAt != null) {
                 val dueDate = Instant.ofEpochMilli(dueAt).atZone(zone).toLocalDate()
                 if (dueDate == today) todayDue++
-                if (dueAt >= weekStartMillis && dueAt < weekEndMillis) weekDue++
+                if (dueAt >= weekStartMillis && dueAt < weekEndMillis) {
+                    weekDue++
+                    // 分子取分母的子集：本周到期且已完成，完成率恒 ≤ 100%
+                    if (task.status == TaskStatus.COMPLETED) weekCompleted++
+                }
                 if (task.status != TaskStatus.COMPLETED && dueAt < nowMillis) overdue++
-            }
-            val completedAt = task.completedAt
-            if (completedAt != null && completedAt >= weekStartMillis && completedAt < weekEndMillis) {
-                weekCompleted++
             }
         }
 

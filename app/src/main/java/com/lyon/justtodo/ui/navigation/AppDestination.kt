@@ -38,6 +38,9 @@ object AppRoutes {
     /** 任务详情页（P3 / T40），全屏压栈显示。 */
     const val DETAIL = "detail?taskId={taskId}"
 
+    /** 关于页（SR-5），全屏压栈显示。 */
+    const val ABOUT = "about"
+
     /**
      * 生成编辑页路由。
      *

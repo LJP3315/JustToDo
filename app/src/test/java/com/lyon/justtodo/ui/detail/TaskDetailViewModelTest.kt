@@ -63,7 +63,8 @@ class TaskDetailViewModelTest {
         assertEquals(listOf("工作", "学习", "生活"), state.categories.map { it.name })
         // 历史最新在前：进行中 → 创建
         assertEquals(listOf("status", "create"), state.history.map { it.changeType })
-        assertEquals(0, state.defaultRemindOffsetMin)
+        assertEquals(10, state.defaultRemindOffsetMin)
+        assertTrue(state.notificationEnabled)
         assertFalse(state.deleted)
         assertEquals("工作", state.categoryNames[state.task!!.categoryId])
     }

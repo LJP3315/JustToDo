@@ -82,7 +82,7 @@ fun TaskStatsCards(
         }
         Text(
             text = "口径：今日待办＝今日到期任务（含已完成）；逾期＝未完成且已过到期时间；" +
-                "本周完成率＝本周完成数÷本周到期数",
+                "本周完成率＝本周到期任务中已完成的数量÷本周到期任务数",
             color = TextSub,
             fontSize = 10.sp,
             lineHeight = 14.sp,

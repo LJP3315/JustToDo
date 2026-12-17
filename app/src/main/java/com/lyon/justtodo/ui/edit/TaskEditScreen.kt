@@ -285,7 +285,13 @@ fun TaskEditScreen(
                         FilterChip(
                             selected = state.remindOffsetMin == null,
                             onClick = { viewModel.onRemindOffsetChange(null) },
-                            label = { Text("默认（${state.defaultRemindOffsetMin} 分钟）") },
+                            label = {
+                                val default = state.defaultRemindOffsetMin
+                                Text(
+                                    if (default == 0) "默认（到期时）"
+                                    else "默认（提前 $default 分钟）"
+                                )
+                            },
                         )
                         listOf(0, 5, 10, 30).forEach { minutes ->
                             FilterChip(

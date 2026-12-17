@@ -77,7 +77,7 @@ class AppRepositoryTest {
 
         val categories = db.categoryDao().getAll().sortedBy { it.sortOrder }
         assertEquals(listOf("工作", "学习", "生活"), categories.map { it.name })
-        assertEquals("0", db.settingDao().getValue("default_remind_offset"))
+        assertEquals("10", db.settingDao().getValue("default_remind_offset"))
         assertEquals("true", db.settingDao().getValue("notification_enabled"))
         assertEquals("system", db.settingDao().getValue("theme"))
     }
@@ -321,7 +321,7 @@ class AppRepositoryTest {
     @Test
     fun getDefaultRemindOffsetMin_readsSetting() = runBlocking {
         repository.seedIfEmpty()
-        assertEquals(0, repository.getDefaultRemindOffsetMin())
+        assertEquals(10, repository.getDefaultRemindOffsetMin())
 
         db.settingDao().put(SettingEntity("default_remind_offset", "15"))
 

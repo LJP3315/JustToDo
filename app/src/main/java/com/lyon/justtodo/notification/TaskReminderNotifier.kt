@@ -40,12 +40,16 @@ object TaskReminderNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val dueText = context.getString(R.string.notification_task_due, formatDue(task.dueAt))
+        val priorityText = context.getString(
+            R.string.notification_task_priority,
+            priorityLabel(task.priority),
+        )
+
         val notification = NotificationCompat.Builder(context, TaskReminderChannel.ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(task.title)
-            .setContentText(
-                context.getString(R.string.notification_task_due, formatDue(task.dueAt))
-            )
+            .setContentText("$dueText · $priorityText")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)
@@ -92,4 +96,11 @@ object TaskReminderNotifier {
     private fun formatDue(dueAt: Long?): String = dueAt?.let {
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(dueFormatter)
     }.orEmpty()
+
+    /** 优先级文字（T30：通知正文同时给出到期时间与优先级）。 */
+    private fun priorityLabel(priority: Int): String = when (priority) {
+        Task.PRIORITY_LOW -> "低"
+        Task.PRIORITY_HIGH -> "高"
+        else -> "中"
+    }
 }

@@ -34,7 +34,7 @@ data class TaskEditUiState(
     val hasDueDate: Boolean = true,
     val dueAt: Long? = null,
     val remindOffsetMin: Int? = null,
-    val defaultRemindOffsetMin: Int = 0,
+    val defaultRemindOffsetMin: Int = 10,
     val priority: Int = Task.PRIORITY_MEDIUM,
     val titleError: String? = null,
     val saveError: String? = null,

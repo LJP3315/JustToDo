@@ -29,7 +29,8 @@ data class TaskDetailUiState(
     val task: Task? = null,
     val categories: List<Category> = emptyList(),
     val history: List<TaskHistory> = emptyList(),
-    val defaultRemindOffsetMin: Int = 0,
+    val defaultRemindOffsetMin: Int = 10,
+    val notificationEnabled: Boolean = true,
     val deleted: Boolean = false,
 ) {
     /** 分类 id → 分类名，用于详情展示与编辑历史差异翻译。 */
@@ -42,7 +43,6 @@ class TaskDetailViewModel(
     private val taskId: Long,
 ) : ViewModel() {
 
-    private val defaultOffset = MutableStateFlow(0)
     private val deleted = MutableStateFlow(false)
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -51,24 +51,19 @@ class TaskDetailViewModel(
         repository.observeTask(taskId),
         repository.observeAllCategories(),
         repository.observeHistory(taskId),
-        defaultOffset,
+        repository.observeSettings(),
         deleted,
-    ) { task, categories, history, offset, isDeleted ->
+    ) { task, categories, history, settings, isDeleted ->
         TaskDetailUiState(
             loading = false,
             task = task,
             categories = categories,
             history = history,
-            defaultRemindOffsetMin = offset,
+            defaultRemindOffsetMin = settings.defaultRemindOffsetMin,
+            notificationEnabled = settings.notificationEnabled,
             deleted = isDeleted,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskDetailUiState())
-
-    init {
-        viewModelScope.launch {
-            defaultOffset.value = repository.getDefaultRemindOffsetMin()
-        }
-    }
 
     /** 按状态机切换状态（T41）；非法切换被拒绝并提示。 */
     fun setStatus(targetStatus: Int) {
