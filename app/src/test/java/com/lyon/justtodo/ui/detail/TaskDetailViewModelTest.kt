@@ -6,6 +6,7 @@ import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.data.local.entity.SettingEntity
 import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.domain.model.TaskStatus
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -33,6 +34,7 @@ class TaskDetailViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var repository: AppRepository
+    private val viewModels = mutableListOf<TaskDetailViewModel>()
 
     @Before
     fun setUp() {
@@ -43,16 +45,21 @@ class TaskDetailViewModelTest {
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
+
+    private fun createViewModel(id: Long): TaskDetailViewModel =
+        TaskDetailViewModel(repository, id).also { viewModels += it }
 
     @Test
     fun loadsTaskCategoriesHistoryAndDefaultRemindOffset() = runTest(dispatcher) {
         repository.seedIfEmpty()
         val id = repository.addTask(TaskDraft(title = "写周报", note = "周五前"))!!
         repository.setStatus(id, TaskStatus.IN_PROGRESS)
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
 
         val state = viewModel.awaitLoaded()
 
@@ -74,7 +81,7 @@ class TaskDetailViewModelTest {
         repository.seedIfEmpty()
         db.settingDao().put(SettingEntity("default_remind_offset", "15"))
         val id = repository.addTask(TaskDraft(title = "任务"))!!
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
 
         val state = viewModel.awaitLoaded()
 
@@ -83,7 +90,7 @@ class TaskDetailViewModelTest {
 
     @Test
     fun missingTask_publishesNullTaskAfterLoading() = runTest(dispatcher) {
-        val viewModel = TaskDetailViewModel(repository, 999L)
+        val viewModel = createViewModel(999L)
 
         val state = viewModel.awaitLoaded()
 
@@ -95,7 +102,7 @@ class TaskDetailViewModelTest {
     @Test
     fun setStatus_legalTransitionUpdatesTaskAndHistory() = runTest(dispatcher) {
         val id = repository.addTask(TaskDraft(title = "任务"))!!
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
         viewModel.awaitLoaded()
 
         viewModel.setStatus(TaskStatus.IN_PROGRESS)
@@ -118,7 +125,7 @@ class TaskDetailViewModelTest {
     fun setStatus_illegalTransitionPublishesMessageAndKeepsState() = runTest(dispatcher) {
         val id = repository.addTask(TaskDraft(title = "任务"))!!
         repository.setStatus(id, TaskStatus.IN_PROGRESS)
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
         viewModel.awaitLoaded()
 
         viewModel.setStatus(TaskStatus.NOT_STARTED)
@@ -134,7 +141,7 @@ class TaskDetailViewModelTest {
     @Test
     fun delete_marksDeletedAndHidesTask() = runTest(dispatcher) {
         val id = repository.addTask(TaskDraft(title = "任务"))!!
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
         viewModel.awaitLoaded()
 
         viewModel.delete()
@@ -147,7 +154,7 @@ class TaskDetailViewModelTest {
     @Test
     fun setStatus_afterDeletePublishesMessage() = runTest(dispatcher) {
         val id = repository.addTask(TaskDraft(title = "任务"))!!
-        val viewModel = TaskDetailViewModel(repository, id)
+        val viewModel = createViewModel(id)
         viewModel.awaitLoaded()
         viewModel.delete()
         viewModel.uiState.first { it.deleted }

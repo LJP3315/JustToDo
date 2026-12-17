@@ -6,6 +6,7 @@ import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,7 @@ class TaskEditViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var repository: AppRepository
+    private val viewModels = mutableListOf<TaskEditViewModel>()
 
     @Before
     fun setUp() {
@@ -47,14 +49,19 @@ class TaskEditViewModelTest {
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
 
+    private fun createViewModel(taskId: Long?): TaskEditViewModel =
+        TaskEditViewModel(repository, taskId).also { viewModels += it }
+
     @Test
     fun newTask_hasDefaultCategoryDueDateAndPriority() = runTest(dispatcher) {
         repository.seedIfEmpty()
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
 
         val state = viewModel.awaitLoaded()
         assertNull(state.taskId)
@@ -66,7 +73,7 @@ class TaskEditViewModelTest {
 
     @Test
     fun save_blankTitle_showsErrorAndDoesNotCreateTask() = runTest(dispatcher) {
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
         viewModel.awaitLoaded()
 
         viewModel.onTitleChange("   ")
@@ -78,7 +85,7 @@ class TaskEditViewModelTest {
 
     @Test
     fun save_pastDueTime_requiresConfirmationThenSaves() = runTest(dispatcher) {
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
         viewModel.awaitLoaded()
         viewModel.onTitleChange("过期任务")
         viewModel.onDueAtChange(System.currentTimeMillis() - 60_000L)
@@ -100,7 +107,7 @@ class TaskEditViewModelTest {
         val id = repository.addTask(
             TaskDraft(title = "逾期任务", dueAt = System.currentTimeMillis() - 60_000L)
         )!!
-        val viewModel = TaskEditViewModel(repository, taskId = id)
+        val viewModel = createViewModel(taskId = id)
         viewModel.awaitLoaded()
 
         viewModel.onNoteChange("补充说明")
@@ -117,7 +124,7 @@ class TaskEditViewModelTest {
         val id = repository.addTask(
             TaskDraft(title = "旧标题", note = "旧备注", priority = Task.PRIORITY_LOW)
         )!!
-        val viewModel = TaskEditViewModel(repository, taskId = id)
+        val viewModel = createViewModel(taskId = id)
 
         val loaded = viewModel.awaitLoaded()
         assertEquals("旧标题", loaded.title)
@@ -138,7 +145,7 @@ class TaskEditViewModelTest {
     @Test
     fun createCategoryFromEditor_rejectsDuplicateThenCreatesAndSelects() = runTest(dispatcher) {
         repository.seedIfEmpty()
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
         viewModel.awaitLoaded()
 
         viewModel.openCategoryEditor()
@@ -160,7 +167,7 @@ class TaskEditViewModelTest {
     @Test
     fun repeat_weeklyDefaultsToDueWeekday_andSavesSerializedRule() = runTest(dispatcher) {
         repository.seedIfEmpty()
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
         val loaded = viewModel.awaitLoaded()
         val dueWeekday = Instant.ofEpochMilli(loaded.dueAt!!)
             .atZone(ZoneId.systemDefault()).dayOfWeek
@@ -186,7 +193,7 @@ class TaskEditViewModelTest {
     @Test
     fun repeat_unselectingLastWeekday_revertsToNoRepeat() = runTest(dispatcher) {
         repository.seedIfEmpty()
-        val viewModel = TaskEditViewModel(repository, taskId = null)
+        val viewModel = createViewModel(taskId = null)
         viewModel.awaitLoaded()
 
         viewModel.onRepeatFrequencyChange(RepeatFrequencyOption.WEEKLY)
@@ -207,7 +214,7 @@ class TaskEditViewModelTest {
         val id = repository.addTask(
             TaskDraft(title = "晨读", dueAt = System.currentTimeMillis() + 60_000L, repeatRule = "FREQ=DAILY;INTERVAL=3")
         )!!
-        val viewModel = TaskEditViewModel(repository, taskId = id)
+        val viewModel = createViewModel(taskId = id)
 
         val loaded = viewModel.awaitLoaded()
         assertEquals(RepeatFrequencyOption.DAILY, loaded.repeatFrequency)
@@ -226,7 +233,7 @@ class TaskEditViewModelTest {
         val id = repository.addTask(
             TaskDraft(title = "早操", dueAt = System.currentTimeMillis() + 60_000L, repeatRule = "FREQ=DAILY")
         )!!
-        val viewModel = TaskEditViewModel(repository, taskId = id)
+        val viewModel = createViewModel(taskId = id)
         viewModel.awaitLoaded()
 
         viewModel.endRepeat()

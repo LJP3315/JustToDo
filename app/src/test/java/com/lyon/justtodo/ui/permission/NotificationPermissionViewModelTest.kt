@@ -3,6 +3,7 @@ package com.lyon.justtodo.ui.permission
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -32,6 +33,7 @@ class NotificationPermissionViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var repository: AppRepository
+    private val viewModels = mutableListOf<NotificationPermissionViewModel>()
 
     @Before
     fun setUp() {
@@ -42,6 +44,8 @@ class NotificationPermissionViewModelTest {
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
@@ -50,6 +54,7 @@ class NotificationPermissionViewModelTest {
         isGranted: () -> Boolean,
         sdkInt: Int = 33,
     ) = NotificationPermissionViewModel(repository, isGranted, sdkInt)
+        .also { viewModels += it }
 
     @Test
     fun firstLaunchWithoutPermission_promptsAndPersistsAskedFlag() = runTest(dispatcher) {

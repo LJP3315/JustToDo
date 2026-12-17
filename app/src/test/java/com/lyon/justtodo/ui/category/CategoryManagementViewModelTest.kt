@@ -5,6 +5,7 @@ import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.domain.model.CategoryRules
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -31,7 +32,7 @@ class CategoryManagementViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var repository: AppRepository
-    private lateinit var viewModel: CategoryManagementViewModel
+    private val viewModels = mutableListOf<CategoryManagementViewModel>()
 
     @Before
     fun setUp() {
@@ -42,13 +43,15 @@ class CategoryManagementViewModelTest {
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
 
     private suspend fun createLoadedViewModel(): CategoryManagementViewModel {
         repository.seedIfEmpty()
-        val vm = CategoryManagementViewModel(repository)
+        val vm = CategoryManagementViewModel(repository).also { viewModels += it }
         vm.uiState.first { it.loaded }
         return vm
     }

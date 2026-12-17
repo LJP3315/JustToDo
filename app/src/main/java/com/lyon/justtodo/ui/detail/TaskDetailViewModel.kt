@@ -9,6 +9,7 @@ import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskHistory
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -53,8 +55,15 @@ class TaskDetailViewModel(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /**
+     * 当前任务。界面状态与「下一次实例」共用这一条订阅：
+     * Room 的 Flow 每收集一次就开一条查询，重复收集会让测试与页面都多一倍负载。
+     */
+    private val taskFlow: Flow<Task?> = repository.observeTask(taskId)
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
     val uiState: StateFlow<TaskDetailUiState> = combine(
-        repository.observeTask(taskId),
+        taskFlow,
         repository.observeAllCategories(),
         repository.observeHistory(taskId),
         repository.observeSettings(),
@@ -79,8 +88,9 @@ class TaskDetailViewModel(
      * 序列 id 由当前任务决定（实例取 repeat_parent_id，模板取自身 id）；
      * 没有规则时直接发射 null，不订阅额外查询。
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun nextOccurrenceFlow(): Flow<Long?> =
-        repository.observeTask(taskId).flatMapLatest { task ->
+        taskFlow.flatMapLatest { task ->
             val seriesId = task?.let { it.repeatParentId ?: it.id }
             if (task?.repeatRule == null || seriesId == null) {
                 flowOf(null)

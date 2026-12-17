@@ -3,6 +3,7 @@ package com.lyon.justtodo.ui.permission
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -28,6 +29,7 @@ class ExactAlarmPermissionViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var repository: AppRepository
+    private val viewModels = mutableListOf<ExactAlarmPermissionViewModel>()
 
     @Before
     fun setUp() {
@@ -38,6 +40,8 @@ class ExactAlarmPermissionViewModelTest {
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
@@ -46,6 +50,7 @@ class ExactAlarmPermissionViewModelTest {
         canScheduleExactAlarms: () -> Boolean,
         sdkInt: Int = 33,
     ) = ExactAlarmPermissionViewModel(repository, canScheduleExactAlarms, sdkInt)
+        .also { viewModels += it }
 
     @Test
     fun firstLaunchWithoutPermission_promptsAndPersistsAskedFlag() = runTest(dispatcher) {
