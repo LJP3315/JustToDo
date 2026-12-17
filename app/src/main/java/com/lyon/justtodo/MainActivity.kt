@@ -10,21 +10,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.rememberNavController
 import com.lyon.justtodo.notification.AppVisibility
 import com.lyon.justtodo.notification.ExactAlarmPermission
 import com.lyon.justtodo.notification.ForegroundReminderBus
 import com.lyon.justtodo.notification.NotificationPermission
-import com.lyon.justtodo.ui.edit.TaskEditScreen
-import com.lyon.justtodo.ui.edit.TaskEditViewModel
-import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
+import com.lyon.justtodo.ui.navigation.AppRoutes
+import com.lyon.justtodo.ui.navigation.JustToDoApp
 import com.lyon.justtodo.ui.permission.ExactAlarmPermissionDialog
 import com.lyon.justtodo.ui.permission.ExactAlarmPermissionViewModel
 import com.lyon.justtodo.ui.permission.NotificationPermissionDialog
@@ -89,52 +88,29 @@ class MainActivity : ComponentActivity() {
                     exactAlarmViewModel.refresh()
                 }
 
-                // 轻量页面切换：editorOpen 为 true 时显示编辑页，否则显示首页。
-                // 暂时不引入 Navigation Compose，单 Activity 两个页面用状态切换足够。
-                var editorOpen by rememberSaveable { mutableStateOf(false) }
-                var editingTaskId by rememberSaveable { mutableStateOf(0L) }
-                // 每次打开编辑页都换一个 session key，确保拿到全新的 ViewModel，
-                // 避免上一次保存后 finished = true 的状态被复用。
-                var editorSession by rememberSaveable { mutableStateOf(0) }
+                val navController = rememberNavController()
 
                 // 从提醒通知点进来时，直接打开对应任务；详情页完成前先复用编辑页。
+                // popUpTo(HOME) 保证从通知打开的页面按返回键时回到任务列表，而不是退出应用。
                 val openRequest = pendingTaskRequest
                 LaunchedEffect(openRequest) {
                     if (openRequest > 0) {
-                        editingTaskId = pendingTaskId
-                        editorSession += 1
-                        editorOpen = true
+                        navController.navigate(AppRoutes.edit(pendingTaskId)) {
+                            popUpTo(AppRoutes.HOME)
+                        }
                     }
                 }
 
-                if (editorOpen) {
-                    val editViewModel: TaskEditViewModel = viewModel(
-                        key = "task-edit-$editorSession",
-                        factory = TaskEditViewModel.factory(
-                            repository = application.repository,
-                            taskId = editingTaskId.takeIf { it > 0L },
-                        ),
-                    )
-                    TaskEditScreen(
-                        viewModel = editViewModel,
-                        exactAlarmAvailable = exactAlarmState.exactAlarmGranted,
-                        onBack = { editorOpen = false },
-                        onSaved = { editorOpen = false },
-                    )
-                } else {
-                    HomeScreen(
-                        viewModel = homeViewModel,
-                        showNotificationBanner = permissionState.showBanner,
-                        onNotificationSettingsClick = {
-                            NotificationPermission.openNotificationSettings(application)
-                        },
-                        onOpenEditor = { taskId ->
-                            editingTaskId = taskId ?: 0L
-                            editorSession += 1
-                            editorOpen = true
-                        },
-                    )
-                }
+                JustToDoApp(
+                    navController = navController,
+                    homeViewModel = homeViewModel,
+                    repository = application.repository,
+                    exactAlarmAvailable = exactAlarmState.exactAlarmGranted,
+                    showNotificationBanner = permissionState.showBanner,
+                    onNotificationSettingsClick = {
+                        NotificationPermission.openNotificationSettings(application)
+                    },
+                )
 
                 if (permissionState.showFirstLaunchPrompt) {
                     NotificationPermissionDialog(
@@ -173,9 +149,9 @@ class MainActivity : ComponentActivity() {
                             ForegroundReminderBus.dismiss()
                         },
                         onView = {
-                            editingTaskId = task.id
-                            editorSession += 1
-                            editorOpen = true
+                            navController.navigate(AppRoutes.edit(task.id)) {
+                                popUpTo(AppRoutes.HOME)
+                            }
                             ForegroundReminderBus.dismiss()
                         },
                         onDismiss = ForegroundReminderBus::dismiss,

@@ -7,8 +7,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.domain.model.Category
+import com.lyon.justtodo.domain.model.CategoryResult
+import com.lyon.justtodo.domain.model.CategoryRules
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.ui.category.CategoryEditor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,6 +41,9 @@ data class TaskEditUiState(
     val saving: Boolean = false,
     val showPastDueConfirm: Boolean = false,
     val finished: Boolean = false,
+    /** 编辑页内「新建分类」弹窗状态；null 表示关闭。 */
+    val categoryEditor: CategoryEditor? = null,
+    val categorySaving: Boolean = false,
 )
 
 /**
@@ -139,6 +145,75 @@ class TaskEditViewModel(
     /** 选择分类。 */
     fun onCategorySelected(categoryId: Long) {
         _state.update { it.copy(categoryId = categoryId) }
+    }
+
+    /** 打开编辑页内的「新建分类」弹窗（FR-2 分类选择器的快捷入口）。 */
+    fun openCategoryEditor() {
+        _state.update {
+            it.copy(
+                categoryEditor = CategoryEditor(color = CategoryRules.COLOR_PRESETS.first()),
+            )
+        }
+    }
+
+    fun dismissCategoryEditor() {
+        if (_state.value.categorySaving) return
+        _state.update { it.copy(categoryEditor = null) }
+    }
+
+    fun onCategoryEditorNameChange(value: String) {
+        _state.update { state ->
+            state.categoryEditor?.let { editor ->
+                state.copy(
+                    categoryEditor = editor.copy(
+                        name = value.take(CategoryRules.MAX_NAME_LENGTH),
+                        nameError = null,
+                    )
+                )
+            } ?: state
+        }
+    }
+
+    fun onCategoryEditorColorChange(color: Int) {
+        _state.update { state ->
+            state.categoryEditor?.let { editor ->
+                state.copy(categoryEditor = editor.copy(color = color))
+            } ?: state
+        }
+    }
+
+    /**
+     * 创建新分类并自动选中；校验失败（如重名）时把错误留在弹窗里。
+     * 分类创建成功不会改变表单其他字段，也不会触发保存任务。
+     */
+    fun confirmCategoryEditor() {
+        val editor = _state.value.categoryEditor ?: return
+        if (_state.value.categorySaving) return
+        viewModelScope.launch {
+            _state.update { it.copy(categorySaving = true) }
+            when (val result = repository.addCategory(editor.name, editor.color)) {
+                CategoryResult.Success -> {
+                    val trimmed = editor.name.trim()
+                    val categories = repository.getCategories()
+                    val created = categories.firstOrNull { it.name == trimmed }
+                    _state.update { state ->
+                        state.copy(
+                            categorySaving = false,
+                            categoryEditor = null,
+                            categories = categories,
+                            categoryId = created?.id ?: state.categoryId,
+                        )
+                    }
+                }
+
+                is CategoryResult.Error -> _state.update { state ->
+                    state.copy(
+                        categorySaving = false,
+                        categoryEditor = state.categoryEditor?.copy(nameError = result.message),
+                    )
+                }
+            }
+        }
     }
 
     /** 打开／关闭「设置到期时间」开关。 */

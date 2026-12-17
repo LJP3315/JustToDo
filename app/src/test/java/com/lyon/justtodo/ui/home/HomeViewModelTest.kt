@@ -3,6 +3,7 @@ package com.lyon.justtodo.ui.home
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
+import com.lyon.justtodo.domain.model.TaskDraft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -63,6 +64,27 @@ class HomeViewModelTest {
 
         val completed = viewModel.tasks.first { it.isNotEmpty() && it.single().isCompleted }.single()
         assertTrue(completed.isCompleted)
+    }
+
+    @Test
+    fun categoriesWithCount_badgeMatchesUnfinishedTasksForFiltering() = runTest(dispatcher) {
+        val repository = AppRepository(db)
+        repository.seedIfEmpty()
+        val studyId = db.categoryDao().getByName("学习")!!.id
+        repository.addTask(TaskDraft(title = "未完成", categoryId = studyId))
+        val doneId = repository.addTask(TaskDraft(title = "已完成", categoryId = studyId))!!
+        repository.toggleTask(doneId)
+        val vm = HomeViewModel(repository)
+
+        val counts = vm.categoriesWithCount.first { it.isNotEmpty() }
+
+        val study = counts.first { it.name == "学习" }
+        assertEquals(1, study.activeCount)
+        assertEquals(2, study.totalCount)
+        // 角标（未完成数）与按分类筛选后的未完成任务条数一致
+        val filtered = repository.observeTasksByCategory(studyId).first()
+        assertEquals(2, filtered.size)
+        assertEquals(study.activeCount, filtered.count { !it.isCompleted })
     }
 
     @Test

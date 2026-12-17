@@ -42,6 +42,24 @@ interface TaskDao {
     )
     fun observeTasks(): Flow<List<TaskEntity>>
 
+    /**
+     * 观察指定分类下未删除的任务，排序规则与 [observeTasks] 一致（T23 分类筛选查询）。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND category_id = :categoryId
+        ORDER BY
+            CASE WHEN status = 2 THEN 1 ELSE 0 END ASC,
+            CASE WHEN status = 2 THEN completed_at END DESC,
+            CASE WHEN status <> 2 AND due_at IS NULL THEN 1 ELSE 0 END ASC,
+            CASE WHEN status <> 2 THEN due_at END ASC,
+            CASE WHEN status <> 2 THEN priority ELSE -1 END DESC,
+            id ASC
+        """
+    )
+    fun observeTasksByCategory(categoryId: Long): Flow<List<TaskEntity>>
+
     /** 按主键查任务，供事务方法内部使用。 */
     @Query("SELECT * FROM task WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TaskEntity?

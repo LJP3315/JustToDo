@@ -132,6 +132,27 @@ class TaskEditViewModelTest {
         assertEquals(2, saved.version)
     }
 
+    @Test
+    fun createCategoryFromEditor_rejectsDuplicateThenCreatesAndSelects() = runTest(dispatcher) {
+        repository.seedIfEmpty()
+        val viewModel = TaskEditViewModel(repository, taskId = null)
+        viewModel.awaitLoaded()
+
+        viewModel.openCategoryEditor()
+        viewModel.onCategoryEditorNameChange("学习")
+        viewModel.confirmCategoryEditor()
+        val duplicate = viewModel.state.first { it.categoryEditor?.nameError != null }
+        assertEquals("已存在同名分类", duplicate.categoryEditor?.nameError)
+
+        viewModel.onCategoryEditorNameChange("健身")
+        viewModel.confirmCategoryEditor()
+        val created = viewModel.state.first { state ->
+            state.categoryEditor == null && state.categories.any { it.name == "健身" }
+        }
+        assertEquals("健身", created.categories.first { it.id == created.categoryId }.name)
+        assertTrue(viewModel.isDirty())
+    }
+
     /** 等到 init 中的加载协程完成。 */
     private suspend fun TaskEditViewModel.awaitLoaded(): TaskEditUiState =
         state.first { !it.loading }

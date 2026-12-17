@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.domain.model.Category
+import com.lyon.justtodo.domain.model.CategoryCount
 import com.lyon.justtodo.domain.model.Task
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,13 +29,25 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
             initialValue = emptyList(),
         )
 
-    /** 分类列表，供列表项显示分类名称与颜色。 */
-    val categories: StateFlow<List<Category>> = repository.observeCategories()
+    /**
+     * 全部分类（含隐藏），供列表项显示分类名称与颜色。
+     * 隐藏分类只从筛选条消失，任务卡片上的分类标签仍需正常显示（BR-2.5）。
+     */
+    val categories: StateFlow<List<Category>> = repository.observeAllCategories()
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyList(),
         )
+
+    /** 筛选条可见分类及未完成数角标（BR-2.4）。 */
+    val categoriesWithCount: StateFlow<List<CategoryCount>> =
+        repository.observeCategoriesWithCount()
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000),
+                initialValue = emptyList(),
+            )
 
     /** 新增任务（标题由界面校验非空）。 */
     fun addTask(title: String) {
