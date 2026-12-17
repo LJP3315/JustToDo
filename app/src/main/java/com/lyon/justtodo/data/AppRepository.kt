@@ -5,12 +5,16 @@ import com.lyon.justtodo.data.local.entity.CategoryEntity
 import com.lyon.justtodo.data.local.entity.CategoryWithCountRow
 import com.lyon.justtodo.data.local.entity.SettingEntity
 import com.lyon.justtodo.data.local.entity.TaskEntity
+import com.lyon.justtodo.data.local.entity.TaskHistoryEntity
 import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.CategoryCount
 import com.lyon.justtodo.domain.model.CategoryResult
 import com.lyon.justtodo.domain.model.CategoryRules
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.domain.model.TaskHistory
+import com.lyon.justtodo.domain.model.TaskStats
+import com.lyon.justtodo.domain.model.TaskStatsCalculator
 import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.domain.reminder.ReminderScheduler
 import com.lyon.justtodo.domain.reminder.ReminderTime
@@ -32,6 +36,7 @@ class AppRepository(
 ) {
 
     private val taskDao = database.taskDao()
+    private val taskHistoryDao = database.taskHistoryDao()
     private val categoryDao = database.categoryDao()
     private val settingDao = database.settingDao()
 
@@ -48,6 +53,27 @@ class AppRepository(
     /** 按 id 读取单条任务；已软删除的任务对界面不可见。 */
     suspend fun getTask(id: Long): Task? =
         taskDao.getById(id)?.takeIf { it.isDeleted == 0 }?.toDomain()
+
+    /**
+     * 观察单条任务，供任务详情页展示与状态切换后实时刷新。
+     * 任务不存在或已软删除时发射 null。
+     */
+    fun observeTask(taskId: Long): Flow<Task?> =
+        taskDao.observeById(taskId).map { entity ->
+            entity?.takeIf { it.isDeleted == 0 }?.toDomain()
+        }
+
+    /** 观察某任务的历史时间线（按变更时间倒序，最新的在前）。 */
+    fun observeHistory(taskId: Long): Flow<List<TaskHistory>> =
+        taskHistoryDao.observeForTask(taskId).map { list -> list.map { it.toDomain() } }
+
+    /**
+     * 观察首页统计数据（T43）：任务变化时实时重算，不落库。
+     *
+     * @param nowProvider 当前时间来源；测试可注入固定时间
+     */
+    fun observeTaskStats(nowProvider: () -> Long = System::currentTimeMillis): Flow<TaskStats> =
+        observeTasks().map { tasks -> TaskStatsCalculator.calculate(tasks, nowProvider()) }
 
     /** 读取全部分类，供编辑页的分类选择器使用。 */
     suspend fun getCategories(): List<Category> =
@@ -231,11 +257,31 @@ class AppRepository(
         return updated
     }
 
-    /** 勾选／取消勾选任务，并记录状态变更历史。 */
+    /** 勾选／取消勾选任务，并记录状态变更历史（已完成再次勾选 → 重开为进行中，BR-4.1）。 */
     suspend fun toggleTask(id: Long) {
         taskDao.toggleStatusWithHistory(id, System.currentTimeMillis())
         // 完成后取消提醒；重开时按最新时间重新登记。
         refreshReminder(id)
+    }
+
+    /**
+     * 按状态机把任务切换到 [targetStatus]，并记录 status 历史（T41 / BR-4.1 / BR-4.4）。
+     *
+     * 合法流转：未开始→进行中、未开始→已完成、进行中→已完成、已完成→进行中（重开）。
+     * 完成时写入完成时间，重开时清空完成时间。
+     *
+     * @return true 表示流转成功；任务不存在、已删除、原地不动或非法流转时返回 false
+     */
+    suspend fun setStatus(id: Long, targetStatus: Int): Boolean {
+        val changed = taskDao.setStatusWithHistory(id, targetStatus, System.currentTimeMillis())
+        if (changed) {
+            if (targetStatus == TaskStatus.COMPLETED) {
+                reminderScheduler?.cancel(id)
+            } else {
+                refreshReminder(id)
+            }
+        }
+        return changed
     }
 
     /** 软删除任务，并记录删除历史。 */
@@ -471,6 +517,17 @@ class AppRepository(
         category = category.toDomain(),
         activeCount = activeCount,
         totalCount = totalCount,
+    )
+
+    /** Room 历史实体 → 领域模型。 */
+    private fun TaskHistoryEntity.toDomain(): TaskHistory = TaskHistory(
+        id = id,
+        taskId = taskId,
+        changeType = changeType,
+        fromValue = fromValue,
+        toValue = toValue,
+        changedAt = changedAt,
+        remark = remark,
     )
 
     companion object {

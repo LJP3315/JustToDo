@@ -4,6 +4,7 @@ import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.domain.model.TaskDraft
+import com.lyon.justtodo.domain.model.TaskStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -64,6 +65,34 @@ class HomeViewModelTest {
 
         val completed = viewModel.tasks.first { it.isNotEmpty() && it.single().isCompleted }.single()
         assertTrue(completed.isCompleted)
+    }
+
+    @Test
+    fun setStatus_publishesStateMachineTransitions() = runTest(dispatcher) {
+        viewModel.addTask("写周报")
+        advanceUntilIdle()
+        val id = viewModel.tasks.first { it.isNotEmpty() }.single().id
+
+        viewModel.setStatus(id, TaskStatus.IN_PROGRESS)
+        advanceUntilIdle()
+        val inProgress = viewModel.tasks.first { it.singleOrNull()?.status == TaskStatus.IN_PROGRESS }.single()
+        assertEquals(TaskStatus.IN_PROGRESS, inProgress.status)
+
+        // 非法流转（进行中 → 未开始）不改变任务
+        viewModel.setStatus(id, TaskStatus.NOT_STARTED)
+        advanceUntilIdle()
+        val unchanged = viewModel.tasks.first { it.singleOrNull()?.status == TaskStatus.IN_PROGRESS }.single()
+        assertEquals(TaskStatus.IN_PROGRESS, unchanged.status)
+
+        viewModel.setStatus(id, TaskStatus.COMPLETED)
+        advanceUntilIdle()
+        val completed = viewModel.tasks.first { it.singleOrNull()?.status == TaskStatus.COMPLETED }.single()
+        assertTrue(completed.isCompleted)
+
+        viewModel.setStatus(id, TaskStatus.IN_PROGRESS)
+        advanceUntilIdle()
+        val reopened = viewModel.tasks.first { it.singleOrNull()?.status == TaskStatus.IN_PROGRESS }.single()
+        assertFalse(reopened.isCompleted)
     }
 
     @Test

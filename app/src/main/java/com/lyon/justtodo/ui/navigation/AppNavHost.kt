@@ -23,6 +23,8 @@ import androidx.navigation.navArgument
 import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.ui.category.CategoryManagementScreen
 import com.lyon.justtodo.ui.category.CategoryManagementViewModel
+import com.lyon.justtodo.ui.detail.TaskDetailScreen
+import com.lyon.justtodo.ui.detail.TaskDetailViewModel
 import com.lyon.justtodo.ui.edit.TaskEditScreen
 import com.lyon.justtodo.ui.edit.TaskEditViewModel
 import com.lyon.justtodo.ui.home.HomeScreen
@@ -89,11 +91,12 @@ fun JustToDoApp(
                     onNotificationSettingsClick = onNotificationSettingsClick,
                     onOpenEditor = { taskId -> navController.navigate(AppRoutes.edit(taskId)) },
                     onOpenCategoryManagement = { navController.navigate(AppRoutes.CATEGORIES) },
+                    onOpenDetail = { taskId -> navController.navigate(AppRoutes.detail(taskId)) },
                 )
             }
 
             composable(AppRoutes.STATS) {
-                StatsScreen()
+                StatsScreen(homeViewModel = homeViewModel)
             }
 
             composable(AppRoutes.SETTINGS) {
@@ -137,6 +140,31 @@ fun JustToDoApp(
                     exactAlarmAvailable = exactAlarmAvailable,
                     onBack = { navController.popBackStack() },
                     onSaved = { navController.popBackStack() },
+                )
+            }
+
+            composable(
+                route = AppRoutes.DETAIL,
+                arguments = listOf(
+                    navArgument(AppRoutes.ARG_TASK_ID) {
+                        type = NavType.LongType
+                        defaultValue = 0L
+                    }
+                ),
+            ) { entry ->
+                val taskId = entry.arguments
+                    ?.getLong(AppRoutes.ARG_TASK_ID)
+                    ?.takeIf { it > 0L }
+                    ?: 0L
+                // 每个详情页条目拥有独立的 ViewModelStoreOwner，切换任务不会串数据。
+                val detailViewModel: TaskDetailViewModel = viewModel(
+                    factory = TaskDetailViewModel.factory(repository, taskId),
+                )
+                TaskDetailScreen(
+                    viewModel = detailViewModel,
+                    onBack = { navController.popBackStack() },
+                    onEdit = { id -> navController.navigate(AppRoutes.edit(id)) },
+                    onDeleted = { navController.popBackStack() },
                 )
             }
         }

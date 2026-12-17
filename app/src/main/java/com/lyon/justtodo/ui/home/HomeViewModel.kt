@@ -59,6 +59,14 @@ class HomeViewModel(private val repository: AppRepository) : ViewModel() {
         viewModelScope.launch { repository.toggleTask(id) }
     }
 
+    /**
+     * 按状态机把任务切换到指定状态（T41 / BR-4.1）：
+     * 勾选完成、重开为进行中、长按菜单切换状态都走这里。
+     */
+    fun setStatus(id: Long, status: Int) {
+        viewModelScope.launch { repository.setStatus(id, status) }
+    }
+
     /** 删除任务（软删除，界面移除后仍可在 5 秒内撤销）。 */
     fun deleteTask(id: Long) {
         viewModelScope.launch { repository.deleteTask(id) }

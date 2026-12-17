@@ -90,12 +90,12 @@ class MainActivity : ComponentActivity() {
 
                 val navController = rememberNavController()
 
-                // 从提醒通知点进来时，直接打开对应任务；详情页完成前先复用编辑页。
+                // 从提醒通知点进来时，直接打开对应任务的详情页（P3）。
                 // popUpTo(HOME) 保证从通知打开的页面按返回键时回到任务列表，而不是退出应用。
                 val openRequest = pendingTaskRequest
                 LaunchedEffect(openRequest) {
                     if (openRequest > 0) {
-                        navController.navigate(AppRoutes.edit(pendingTaskId)) {
+                        navController.navigate(AppRoutes.detail(pendingTaskId)) {
                             popUpTo(AppRoutes.HOME)
                         }
                     }
@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
                             ForegroundReminderBus.dismiss()
                         },
                         onView = {
-                            navController.navigate(AppRoutes.edit(task.id)) {
+                            navController.navigate(AppRoutes.detail(task.id)) {
                                 popUpTo(AppRoutes.HOME)
                             }
                             ForegroundReminderBus.dismiss()
@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
     /**
      * 解析通知里的任务 id，并立刻移除 extra。
      *
-     * 屏幕旋转会重新执行 onCreate，不清掉 extra 的话会再次打开编辑页。
+     * 屏幕旋转会重新执行 onCreate，不清掉 extra 的话会再次打开详情页。
      */
     private fun handleNotificationIntent(intent: Intent?) {
         val taskId = intent?.getLongExtra(EXTRA_TASK_ID, 0L) ?: 0L

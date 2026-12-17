@@ -80,17 +80,110 @@ class TaskDaoTest {
 
         taskDao.toggleStatusWithHistory(id, 3_000L)
         val reopened = taskDao.getById(id)!!
-        assertEquals(TaskStatus.NOT_STARTED, reopened.status)
+        // 已完成再次勾选是「重开为进行中」（BR-4.1），不是回到未开始
+        assertEquals(TaskStatus.IN_PROGRESS, reopened.status)
         assertNull(reopened.completedAt)
         assertEquals(3, reopened.version)
 
-        // 历史按 changed_at DESC 返回：3000 取消完成 → 2000 完成 → 1000 创建
+        // 历史按 changed_at DESC 返回：3000 重开 → 2000 完成 → 1000 创建
         val history = historyDao.observeForTask(id).first()
         assertEquals(listOf("status", "status", "create"), history.map { it.changeType })
         assertEquals("0", history[1].fromValue)
         assertEquals("2", history[1].toValue)
         assertEquals("2", history[0].fromValue)
-        assertEquals("0", history[0].toValue)
+        assertEquals("1", history[0].toValue)
+    }
+
+    /** 按状态机流转：0→1→2→1 每一步都更新状态、完成时间、版本号并写 status 历史。 */
+    @Test
+    fun setStatusWithHistory_followsStateMachineAndWritesHistory() = runBlocking {
+        val id = taskDao.insertTask("准备答辩")
+
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.IN_PROGRESS, 2_000L))
+        val inProgress = taskDao.getById(id)!!
+        assertEquals(TaskStatus.IN_PROGRESS, inProgress.status)
+        assertNull(inProgress.completedAt)
+        assertEquals(2, inProgress.version)
+        assertEquals(2_000L, inProgress.updatedAt)
+
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.COMPLETED, 3_000L))
+        val completed = taskDao.getById(id)!!
+        assertEquals(TaskStatus.COMPLETED, completed.status)
+        assertEquals(3_000L, completed.completedAt)
+        assertEquals(3, completed.version)
+
+        // 重开：2→1，清空完成时间（BR-4.4）
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.IN_PROGRESS, 4_000L))
+        val reopened = taskDao.getById(id)!!
+        assertEquals(TaskStatus.IN_PROGRESS, reopened.status)
+        assertNull(reopened.completedAt)
+        assertEquals(4, reopened.version)
+
+        val history = historyDao.observeForTask(id).first()
+        assertEquals(listOf("status", "status", "status", "create"), history.map { it.changeType })
+        assertEquals("2" to "1", history[0].fromValue to history[0].toValue)
+        assertEquals("1" to "2", history[1].fromValue to history[1].toValue)
+        assertEquals("0" to "1", history[2].fromValue to history[2].toValue)
+        assertEquals(listOf(4_000L, 3_000L, 2_000L), history.take(3).map { it.changedAt })
+    }
+
+    /** 未开始可以直接完成（0→2），同时记录完成时间。 */
+    @Test
+    fun setStatusWithHistory_notStartedToCompleted_setsCompletedAt() = runBlocking {
+        val id = taskDao.insertTask("直接完成")
+
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.COMPLETED, 2_000L))
+
+        val completed = taskDao.getById(id)!!
+        assertEquals(TaskStatus.COMPLETED, completed.status)
+        assertEquals(2_000L, completed.completedAt)
+        assertEquals(2, completed.version)
+        val history = historyDao.observeForTask(id).first()
+        assertEquals("0" to "2", history[0].fromValue to history[0].toValue)
+    }
+
+    /** 非法流转（原地不动、回退到未开始、越界值）一律拒绝且不写历史。 */
+    @Test
+    fun setStatusWithHistory_illegalTransition_returnsFalseAndKeepsTask() = runBlocking {
+        val id = taskDao.insertTask("不可回退")
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.IN_PROGRESS, 2_000L))
+        val before = taskDao.getById(id)!!
+        val historyBefore = historyDao.observeForTask(id).first()
+
+        // 进行中不能回到未开始，也不能原地切换
+        assertFalse(taskDao.setStatusWithHistory(id, TaskStatus.NOT_STARTED, 3_000L))
+        assertFalse(taskDao.setStatusWithHistory(id, TaskStatus.IN_PROGRESS, 3_000L))
+        // 不认识的取值同样拒绝
+        assertFalse(taskDao.setStatusWithHistory(id, 99, 3_000L))
+
+        assertEquals(before, taskDao.getById(id))
+        assertEquals(historyBefore, historyDao.observeForTask(id).first())
+    }
+
+    /** 基础数据测试：已完成不能回到未开始，只能重开为进行中。 */
+    @Test
+    fun setStatusWithHistory_completedCannotReturnToNotStarted() = runBlocking {
+        val id = taskDao.insertTask("已完成", status = TaskStatus.COMPLETED, completedAt = 1_500L)
+
+        assertFalse(taskDao.setStatusWithHistory(id, TaskStatus.NOT_STARTED, 2_000L))
+        assertFalse(taskDao.setStatusWithHistory(id, TaskStatus.COMPLETED, 2_000L))
+        assertTrue(taskDao.setStatusWithHistory(id, TaskStatus.IN_PROGRESS, 2_000L))
+        assertNull(taskDao.getById(id)!!.completedAt)
+    }
+
+    /** 任务不存在或已软删除时按状态机流转返回 false，不写历史。 */
+    @Test
+    fun setStatusWithHistory_missingOrDeletedTask_returnsFalse() = runBlocking {
+        val deletedId = taskDao.insertTask("已删除任务")
+        taskDao.softDeleteWithHistory(deletedId, 2_000L)
+        val historyBefore = historyDao.observeForTask(deletedId).first()
+
+        assertFalse(taskDao.setStatusWithHistory(deletedId, TaskStatus.COMPLETED, 3_000L))
+        assertFalse(taskDao.setStatusWithHistory(999L, TaskStatus.COMPLETED, 3_000L))
+
+        assertEquals(TaskStatus.NOT_STARTED, taskDao.getById(deletedId)!!.status)
+        assertEquals(historyBefore, historyDao.observeForTask(deletedId).first())
+        assertTrue(historyDao.observeForTask(999L).first().isEmpty())
     }
 
     /** 软删除：is_deleted=1、version+1、列表查不到，但行还在，历史只记一次。 */

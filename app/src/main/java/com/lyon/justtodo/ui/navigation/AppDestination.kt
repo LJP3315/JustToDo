@@ -35,6 +35,9 @@ object AppRoutes {
     /** 分类管理页（P4），全屏压栈显示。 */
     const val CATEGORIES = "categories"
 
+    /** 任务详情页（P3 / T40），全屏压栈显示。 */
+    const val DETAIL = "detail?taskId={taskId}"
+
     /**
      * 生成编辑页路由。
      *
@@ -42,6 +45,9 @@ object AppRoutes {
      */
     fun edit(taskId: Long? = null): String =
         if (taskId == null || taskId <= 0L) "edit" else "edit?taskId=$taskId"
+
+    /** 生成任务详情页路由。 */
+    fun detail(taskId: Long): String = "detail?taskId=$taskId"
 }
 
 /**
