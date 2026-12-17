@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyon.justtodo.domain.model.Task
+import com.lyon.justtodo.ui.category.CategoryEditorDialog
 import com.lyon.justtodo.ui.theme.Bg
 import com.lyon.justtodo.ui.theme.CardBg
 import com.lyon.justtodo.ui.theme.Indigo
@@ -200,6 +201,12 @@ fun TaskEditScreen(
                             },
                         )
                     }
+                    // FR-2：编辑页分类选择器提供「新建分类」入口，创建后自动选中
+                    FilterChip(
+                        selected = false,
+                        onClick = viewModel::openCategoryEditor,
+                        label = { Text("＋ 新建分类") },
+                    )
                 }
             }
 
@@ -361,6 +368,18 @@ fun TaskEditScreen(
 
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    // 新建分类弹窗（复用分类管理页的编辑弹窗）
+    state.categoryEditor?.let { editor ->
+        CategoryEditorDialog(
+            editor = editor,
+            saving = state.categorySaving,
+            onNameChange = viewModel::onCategoryEditorNameChange,
+            onColorChange = viewModel::onCategoryEditorColorChange,
+            onDismiss = viewModel::dismissCategoryEditor,
+            onConfirm = viewModel::confirmCategoryEditor,
+        )
     }
 
     // 日期选择器

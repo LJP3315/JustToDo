@@ -2,9 +2,13 @@ package com.lyon.justtodo.data
 
 import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.entity.CategoryEntity
+import com.lyon.justtodo.data.local.entity.CategoryWithCountRow
 import com.lyon.justtodo.data.local.entity.SettingEntity
 import com.lyon.justtodo.data.local.entity.TaskEntity
 import com.lyon.justtodo.domain.model.Category
+import com.lyon.justtodo.domain.model.CategoryCount
+import com.lyon.justtodo.domain.model.CategoryResult
+import com.lyon.justtodo.domain.model.CategoryRules
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.domain.model.TaskStatus
@@ -35,6 +39,12 @@ class AppRepository(
     fun observeTasks(): Flow<List<Task>> =
         taskDao.observeTasks().map { entities -> entities.map { it.toDomain() } }
 
+    /**
+     * 观察指定分类下的任务（T23），排序与首页一致；数据库变化时自动刷新。
+     */
+    fun observeTasksByCategory(categoryId: Long): Flow<List<Task>> =
+        taskDao.observeTasksByCategory(categoryId).map { entities -> entities.map { it.toDomain() } }
+
     /** 按 id 读取单条任务；已软删除的任务对界面不可见。 */
     suspend fun getTask(id: Long): Task? =
         taskDao.getById(id)?.takeIf { it.isDeleted == 0 }?.toDomain()
@@ -46,6 +56,108 @@ class AppRepository(
     /** 观察可见分类，供首页列表显示分类标签；数据库变化时自动刷新。 */
     fun observeCategories(): Flow<List<Category>> =
         categoryDao.observeVisible().map { entities -> entities.map { it.toDomain() } }
+
+    /**
+     * 观察全部分类（含隐藏分类），供任务卡片标签映射使用。
+     * 隐藏只影响筛选条展示，不改变任务归属（BR-2.5）。
+     */
+    fun observeAllCategories(): Flow<List<Category>> =
+        categoryDao.observeAll().map { entities -> entities.map { it.toDomain() } }
+
+    /**
+     * 观察筛选条可见分类及其任务计数（BR-2.4）。
+     * 角标取未完成数，与按该分类筛选后的未完成任务条数一致。
+     */
+    fun observeCategoriesWithCount(): Flow<List<CategoryCount>> =
+        categoryDao.observeVisibleWithCount().map { rows -> rows.map { it.toDomain() } }
+
+    /** 观察全部分类及其任务计数，供分类管理页（P4）使用。 */
+    fun observeAllCategoriesWithCount(): Flow<List<CategoryCount>> =
+        categoryDao.observeAllWithCount().map { rows -> rows.map { it.toDomain() } }
+
+    /**
+     * 新建自定义分类（BR-2.2）。
+     *
+     * 名称去掉首尾空格后需为 1～10 字且不与已有分类重名；
+     * 新分类排在列表末尾。
+     */
+    suspend fun addCategory(name: String, color: Int): CategoryResult {
+        val trimmed = name.trim()
+        validateNewCategoryName(trimmed)?.let { return CategoryResult.Error(it) }
+        if (categoryDao.getByName(trimmed) != null) {
+            return CategoryResult.Error(MSG_DUPLICATE_CATEGORY)
+        }
+        val now = System.currentTimeMillis()
+        val id = categoryDao.insert(
+            CategoryEntity(
+                name = trimmed,
+                color = color,
+                sortOrder = categoryDao.maxSortOrder() + 1,
+                isBuiltin = 0,
+                createdAt = now,
+            )
+        )
+        return if (id > 0) CategoryResult.Success else CategoryResult.Error(MSG_DUPLICATE_CATEGORY)
+    }
+
+    /**
+     * 修改分类名称与颜色。
+     *
+     * 内置分类可改色但不可改名（BR-2.1）；自定义分类名称校验同 [addCategory]。
+     */
+    suspend fun updateCategory(id: Long, name: String, color: Int): CategoryResult {
+        val existing = categoryDao.getById(id)
+            ?: return CategoryResult.Error(MSG_CATEGORY_NOT_FOUND)
+        val trimmed = name.trim()
+        if (existing.isBuiltin == 1 && trimmed != existing.name) {
+            return CategoryResult.Error(MSG_BUILTIN_READONLY_NAME)
+        }
+        if (trimmed != existing.name) {
+            validateNewCategoryName(trimmed)?.let { return CategoryResult.Error(it) }
+            val duplicate = categoryDao.getByName(trimmed)
+            if (duplicate != null && duplicate.id != id) {
+                return CategoryResult.Error(MSG_DUPLICATE_CATEGORY)
+            }
+            categoryDao.updateNameAndColor(id, trimmed, color)
+        } else {
+            categoryDao.updateColor(id, color)
+        }
+        return CategoryResult.Success
+    }
+
+    /**
+     * 删除自定义分类，并在同一事务内把其任务迁移到兜底分类「其他」（BR-2.3）。
+     *
+     * 内置分类与「其他」不可删除；只剩最后一个分类时也禁止删除。
+     */
+    suspend fun deleteCategory(id: Long): CategoryResult {
+        val existing = categoryDao.getById(id)
+            ?: return CategoryResult.Error(MSG_CATEGORY_NOT_FOUND)
+        if (existing.name == CategoryRules.FALLBACK_NAME) {
+            return CategoryResult.Error(MSG_FALLBACK_UNDELETABLE)
+        }
+        if (existing.isBuiltin == 1) {
+            return CategoryResult.Error(MSG_BUILTIN_UNDELETABLE)
+        }
+        if (categoryDao.count() <= 1) {
+            return CategoryResult.Error(MSG_LAST_CATEGORY)
+        }
+        val moved = categoryDao.deleteCategoryWithMigration(
+            categoryId = id,
+            fallbackName = CategoryRules.FALLBACK_NAME,
+            fallbackColor = CategoryRules.FALLBACK_COLOR,
+            now = System.currentTimeMillis(),
+        )
+        return if (moved != null) CategoryResult.Success else CategoryResult.Error(MSG_CATEGORY_DELETE_FAILED)
+    }
+
+    /**
+     * 上移／下移分类，调整筛选条与管理页顺序（BR-2.1 / FR-2）。
+     *
+     * @return true 表示顺序发生了变化
+     */
+    suspend fun moveCategory(id: Long, moveUp: Boolean): Boolean =
+        categoryDao.moveCategory(id, moveUp)
 
     /**
      * 新建任务（完整表单）。
@@ -233,21 +345,21 @@ class AppRepository(
         categoryDao.insertAll(
             listOf(
                 CategoryEntity(
-                    name = "工作",
+                    name = CategoryRules.BUILTIN_WORK,
                     color = CATEGORY_COLOR_WORK,
                     sortOrder = 0,
                     isBuiltin = 1,
                     createdAt = now,
                 ),
                 CategoryEntity(
-                    name = "学习",
+                    name = CategoryRules.BUILTIN_STUDY,
                     color = CATEGORY_COLOR_STUDY,
                     sortOrder = 1,
                     isBuiltin = 1,
                     createdAt = now,
                 ),
                 CategoryEntity(
-                    name = "生活",
+                    name = CategoryRules.BUILTIN_LIFE,
                     color = CATEGORY_COLOR_LIFE,
                     sortOrder = 2,
                     isBuiltin = 1,
@@ -298,6 +410,18 @@ class AppRepository(
     }
 
     /**
+     * 校验新建/改名时的分类名称（非空、长度、保留名）。
+     *
+     * @return 错误提示文案；合法时返回 null
+     */
+    private fun validateNewCategoryName(trimmed: String): String? = when {
+        trimmed.isEmpty() -> MSG_EMPTY_CATEGORY_NAME
+        trimmed.length > CategoryRules.MAX_NAME_LENGTH -> MSG_CATEGORY_NAME_TOO_LONG
+        trimmed == CategoryRules.FALLBACK_NAME -> MSG_RESERVED_CATEGORY_NAME
+        else -> null
+    }
+
+    /**
      * 取默认分类 id；若种子数据还没写入完成（极端并发），兜底插入一个默认分类。
      */
     private suspend fun ensureDefaultCategoryId(now: Long): Long {
@@ -342,6 +466,13 @@ class AppRepository(
         isBuiltin = isBuiltin == 1,
     )
 
+    /** 分类计数查询行 → 领域模型。 */
+    private fun CategoryWithCountRow.toDomain(): CategoryCount = CategoryCount(
+        category = category.toDomain(),
+        activeCount = activeCount,
+        totalCount = totalCount,
+    )
+
     companion object {
         /** 标题最大长度，对应表 6-2 的 1～50 字约束。 */
         private const val MAX_TITLE_LENGTH = 50
@@ -349,11 +480,22 @@ class AppRepository(
         /** 备注最大长度，对应表 6-2 的 ≤ 500 字约束。 */
         private const val MAX_NOTE_LENGTH = 500
 
-        private const val DEFAULT_CATEGORY_NAME = "工作"
+        private const val DEFAULT_CATEGORY_NAME = CategoryRules.BUILTIN_WORK
 
         private const val CATEGORY_COLOR_WORK = 0xFF5B5BD6.toInt()
         private const val CATEGORY_COLOR_STUDY = 0xFF8E6CF0.toInt()
         private const val CATEGORY_COLOR_LIFE = 0xFFFF8FB1.toInt()
+
+        private const val MSG_EMPTY_CATEGORY_NAME = "请输入分类名称"
+        private const val MSG_CATEGORY_NAME_TOO_LONG = "分类名称不能超过 ${CategoryRules.MAX_NAME_LENGTH} 个字"
+        private const val MSG_DUPLICATE_CATEGORY = "已存在同名分类"
+        private const val MSG_RESERVED_CATEGORY_NAME = "「其他」为系统保留分类名"
+        private const val MSG_CATEGORY_NOT_FOUND = "分类不存在"
+        private const val MSG_BUILTIN_READONLY_NAME = "内置分类不能改名"
+        private const val MSG_BUILTIN_UNDELETABLE = "内置分类不能删除"
+        private const val MSG_FALLBACK_UNDELETABLE = "「其他」分类不能删除"
+        private const val MSG_LAST_CATEGORY = "至少保留一个分类"
+        private const val MSG_CATEGORY_DELETE_FAILED = "分类删除失败，请重试"
 
         private const val KEY_DEFAULT_REMIND_OFFSET = "default_remind_offset"
         private const val KEY_NOTIFICATION_ENABLED = "notification_enabled"

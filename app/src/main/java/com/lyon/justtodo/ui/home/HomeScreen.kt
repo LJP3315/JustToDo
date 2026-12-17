@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +48,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyon.justtodo.domain.model.Category
+import com.lyon.justtodo.domain.model.CategoryCount
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.ui.permission.NotificationPermissionBanner
@@ -101,6 +105,7 @@ enum class Filter(val label: String) {
  * @param showNotificationBanner 通知不可用时是否显示首页提示条
  * @param onNotificationSettingsClick 点击提示条「去设置」时打开系统通知设置
  * @param onOpenEditor 打开任务编辑页；入参为 null 表示新建，非空表示编辑对应任务
+ * @param onOpenCategoryManagement 打开分类管理页（筛选条末尾「管理」入口）
  */
 @Composable
 fun HomeScreen(
@@ -108,10 +113,26 @@ fun HomeScreen(
     showNotificationBanner: Boolean = false,
     onNotificationSettingsClick: () -> Unit = {},
     onOpenEditor: (Long?) -> Unit = {},
+    onOpenCategoryManagement: () -> Unit = {},
 ) {
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val categoriesWithCount by viewModel.categoriesWithCount.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(Filter.ALL) }
+    // -1 表示「全部」；用 Long 哨兵方便 rememberSaveable 在配置变更后恢复。
+    var selectedCategoryId by rememberSaveable { mutableLongStateOf(ALL_CATEGORIES) }
+    val selectedCategory = selectedCategoryId.takeIf { it != ALL_CATEGORIES }
+
+    // 当前选中的分类被删除后回退到「全部」；
+    // 列表首次发射前（初始空列表）不能清空，避免恢复的选择被误重置。
+    LaunchedEffect(categoriesWithCount, selectedCategoryId) {
+        if (selectedCategory != null &&
+            categoriesWithCount.isNotEmpty() &&
+            categoriesWithCount.none { it.id == selectedCategory }
+        ) {
+            selectedCategoryId = ALL_CATEGORIES
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -157,6 +178,10 @@ fun HomeScreen(
         onNotificationSettingsClick = onNotificationSettingsClick,
         onOpenEditor = onOpenEditor,
         snackbarHostState = snackbarHostState,
+        categoriesWithCount = categoriesWithCount,
+        selectedCategoryId = selectedCategory,
+        onCategorySelect = { selectedCategoryId = it ?: ALL_CATEGORIES },
+        onOpenCategoryManagement = onOpenCategoryManagement,
     )
 }
 
@@ -175,6 +200,10 @@ fun HomeScreen(
  * @param onNotificationSettingsClick 提示条「去设置」的点击回调
  * @param onOpenEditor 打开任务编辑页；入参为 null 表示新建，非空表示编辑对应任务
  * @param snackbarHostState 删除撤销 Snackbar 的宿主状态
+ * @param categoriesWithCount 筛选条的分类及未完成数角标
+ * @param selectedCategoryId 当前选中的分类 id；null 表示「全部」
+ * @param onCategorySelect 选择分类（null 表示「全部」）
+ * @param onOpenCategoryManagement 点击筛选条末尾「管理」进入分类管理页
  */
 @Composable
 fun HomeContent(
@@ -188,6 +217,10 @@ fun HomeContent(
     onNotificationSettingsClick: () -> Unit = {},
     onOpenEditor: (Long?) -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+    categoriesWithCount: List<CategoryCount> = emptyList(),
+    selectedCategoryId: Long? = null,
+    onCategorySelect: (Long?) -> Unit = {},
+    onOpenCategoryManagement: () -> Unit = {},
 ) {
     var completedExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -200,13 +233,20 @@ fun HomeContent(
         }
     }
 
-    val doneCount = tasks.count { it.isCompleted }
-    val activeTasks = tasks.filter { !it.isCompleted }
-    val completedTasks = tasks.filter { it.isCompleted }
+    // 分类筛选与状态筛选是组合关系：先按分类缩小范围，再按 全部/进行中/已完成 展示。
+    val categoryFilteredTasks = if (selectedCategoryId == null) {
+        tasks
+    } else {
+        tasks.filter { it.categoryId == selectedCategoryId }
+    }
+    val categorySelected = selectedCategoryId != null
+    val doneCount = categoryFilteredTasks.count { it.isCompleted }
+    val activeTasks = categoryFilteredTasks.filter { !it.isCompleted }
+    val completedTasks = categoryFilteredTasks.filter { it.isCompleted }
     val categoryById = remember(categories) { categories.associateBy { it.id } }
 
     val visibleEmpty = when (filter) {
-        Filter.ALL -> tasks.isEmpty()
+        Filter.ALL -> categoryFilteredTasks.isEmpty()
         Filter.ACTIVE -> activeTasks.isEmpty()
         Filter.DONE -> completedTasks.isEmpty()
     }
@@ -216,7 +256,7 @@ fun HomeContent(
             .fillMaxSize()
             .background(Bg)
     ) {
-        Header(done = doneCount, total = tasks.size)
+        Header(done = doneCount, total = categoryFilteredTasks.size)
 
         // 通知权限被拒/被关闭时的常驻提示条（BR-3.8）
         if (showNotificationBanner) {
@@ -226,9 +266,17 @@ fun HomeContent(
             )
         }
 
-        // 筛选
+        // 分类筛选条：横向滚动的 Chips，「全部」固定在最前（FR-2）
+        CategoryFilterBar(
+            categories = categoriesWithCount,
+            selectedCategoryId = selectedCategoryId,
+            onSelect = onCategorySelect,
+            onManage = onOpenCategoryManagement,
+        )
+
+        // 状态筛选
         Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Filter.entries.forEach { f ->
@@ -257,10 +305,11 @@ fun HomeContent(
         Box(modifier = Modifier.weight(1f)) {
             if (visibleEmpty) {
                 EmptyState(
-                    title = when (filter) {
-                        Filter.ALL -> "这里空空的"
-                        Filter.ACTIVE -> "没有进行中的任务"
-                        Filter.DONE -> "还没有已完成的任务"
+                    title = when {
+                        filter == Filter.ALL && categorySelected -> "这个分类下还没有任务"
+                        filter == Filter.ALL -> "这里空空的"
+                        filter == Filter.ACTIVE -> "没有进行中的任务"
+                        else -> "还没有已完成的任务"
                     },
                     subtitle = when (filter) {
                         Filter.ALL -> "点右下角＋新建任务"
@@ -364,6 +413,114 @@ fun HomeContent(
             )
         }
     }
+}
+
+/**
+ * 分类筛选条（T22）：横向滚动 Chips，首项「全部」，其后各分类带未完成数角标（BR-2.4）。
+ * 末尾提供「管理」入口进入分类管理页（需求文档 7.2）。
+ */
+@Composable
+private fun CategoryFilterBar(
+    categories: List<CategoryCount>,
+    selectedCategoryId: Long?,
+    onSelect: (Long?) -> Unit,
+    onManage: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 20.dp, end = 12.dp, top = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CategoryFilterChip(
+            label = "全部",
+            count = null,
+            dotColor = null,
+            selected = selectedCategoryId == null,
+            onClick = { onSelect(null) },
+        )
+        categories.forEach { item ->
+            CategoryFilterChip(
+                label = item.name,
+                count = item.activeCount,
+                dotColor = Color(item.color),
+                selected = selectedCategoryId == item.id,
+                onClick = { onSelect(item.id) },
+            )
+        }
+        TextButton(onClick = onManage) {
+            Text(
+                text = "管理",
+                color = Indigo,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+/** 单个分类 Chip：分类色点 + 名称 + 未完成数角标。 */
+@Composable
+private fun CategoryFilterChip(
+    label: String,
+    count: Int?,
+    dotColor: Color?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (dotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White else dotColor)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(label)
+                if (count != null) {
+                    Spacer(Modifier.width(5.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (selected) Color.White.copy(alpha = 0.28f)
+                                else Indigo.copy(alpha = 0.10f)
+                            )
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = count.toString(),
+                            color = if (selected) Color.White else Indigo,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        },
+        shape = RoundedCornerShape(50),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = Indigo,
+            selectedLabelColor = Color.White,
+            containerColor = CardBg,
+            labelColor = TextSub,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = Color(0xFFE4E3F0),
+            selectedBorderColor = Indigo,
+        ),
+    )
 }
 
 @Composable
@@ -785,6 +942,23 @@ private fun HomeContentPreview() {
                 Category(id = 2, name = "学习", color = 0xFF8E6CF0.toInt()),
                 Category(id = 3, name = "生活", color = 0xFFFF8FB1.toInt()),
             ),
+            categoriesWithCount = listOf(
+                CategoryCount(
+                    category = Category(id = 1, name = "工作", color = 0xFF5B5BD6.toInt()),
+                    activeCount = 1,
+                    totalCount = 2,
+                ),
+                CategoryCount(
+                    category = Category(id = 2, name = "学习", color = 0xFF8E6CF0.toInt()),
+                    activeCount = 4,
+                    totalCount = 5,
+                ),
+                CategoryCount(
+                    category = Category(id = 3, name = "生活", color = 0xFFFF8FB1.toInt()),
+                    activeCount = 1,
+                    totalCount = 3,
+                ),
+            ),
             filter = Filter.ALL,
             onFilterChange = {},
             onToggle = {},
@@ -793,6 +967,9 @@ private fun HomeContentPreview() {
         )
     }
 }
+
+/** 「全部」分类哨兵值；真实分类 id 由数据库自增生成，始终为正数。 */
+private const val ALL_CATEGORIES = -1L
 
 /** 删除后的撤销窗口：5 秒（BR-1.6）。 */
 private const val UNDO_WINDOW_MILLIS = 5_000L

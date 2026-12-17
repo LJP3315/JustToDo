@@ -21,6 +21,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import com.lyon.justtodo.data.AppRepository
+import com.lyon.justtodo.ui.category.CategoryManagementScreen
+import com.lyon.justtodo.ui.category.CategoryManagementViewModel
 import com.lyon.justtodo.ui.edit.TaskEditScreen
 import com.lyon.justtodo.ui.edit.TaskEditViewModel
 import com.lyon.justtodo.ui.home.HomeScreen
@@ -86,6 +88,7 @@ fun JustToDoApp(
                     showNotificationBanner = showNotificationBanner,
                     onNotificationSettingsClick = onNotificationSettingsClick,
                     onOpenEditor = { taskId -> navController.navigate(AppRoutes.edit(taskId)) },
+                    onOpenCategoryManagement = { navController.navigate(AppRoutes.CATEGORIES) },
                 )
             }
 
@@ -94,7 +97,19 @@ fun JustToDoApp(
             }
 
             composable(AppRoutes.SETTINGS) {
-                SettingsScreen()
+                SettingsScreen(
+                    onOpenCategoryManagement = { navController.navigate(AppRoutes.CATEGORIES) },
+                )
+            }
+
+            composable(AppRoutes.CATEGORIES) {
+                val categoryViewModel: CategoryManagementViewModel = viewModel(
+                    factory = CategoryManagementViewModel.factory(repository),
+                )
+                CategoryManagementScreen(
+                    viewModel = categoryViewModel,
+                    onBack = { navController.popBackStack() },
+                )
             }
 
             composable(

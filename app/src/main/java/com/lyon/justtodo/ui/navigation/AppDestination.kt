@@ -9,7 +9,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 /**
  * 应用内全部路由（需求文档 7.2 导航结构）。
  *
- * 目前只有三个一级 Tab 和任务编辑页；分类管理、任务详情等页面在后续任务中
+ * 包含三个一级 Tab、任务编辑页与分类管理页；任务详情等页面在后续任务中
  * 以独立路由挂到同一个 NavHost 上。
  */
 object AppRoutes {
@@ -31,6 +31,9 @@ object AppRoutes {
 
     /** 编辑页路由里任务 id 的参数名。 */
     const val ARG_TASK_ID = "taskId"
+
+    /** 分类管理页（P4），全屏压栈显示。 */
+    const val CATEGORIES = "categories"
 
     /**
      * 生成编辑页路由。
