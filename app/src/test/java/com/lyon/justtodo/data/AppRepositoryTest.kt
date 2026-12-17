@@ -16,6 +16,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 /**
  * Repository 的契约测试：标题清洗、默认分类、种子数据、领域模型映射，
@@ -108,9 +110,113 @@ class AppRepositoryTest {
         val completed = repository.observeTasks().first().single()
         assertTrue(completed.isCompleted)
         assertEquals(TaskStatus.COMPLETED, completed.status)
+        assertNotNull(completed.completedAt)
 
         repository.toggleTask(id)
-        assertFalse(repository.observeTasks().first().single().isCompleted)
+        val reopened = repository.observeTasks().first().single()
+        assertFalse(reopened.isCompleted)
+        // 已完成再次勾选是重开为进行中（BR-4.1），并清空完成时间
+        assertEquals(TaskStatus.IN_PROGRESS, reopened.status)
+        assertNull(reopened.completedAt)
+    }
+
+    @Test
+    fun setStatus_followsStateMachineAndClearsCompletedAtOnReopen() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "答辩"))!!
+
+        assertTrue(repository.setStatus(id, TaskStatus.IN_PROGRESS))
+        assertEquals(TaskStatus.IN_PROGRESS, repository.getTask(id)!!.status)
+        assertNull(repository.getTask(id)!!.completedAt)
+
+        assertTrue(repository.setStatus(id, TaskStatus.COMPLETED))
+        val completed = repository.getTask(id)!!
+        assertEquals(TaskStatus.COMPLETED, completed.status)
+        assertNotNull(completed.completedAt)
+
+        // 重开：2→1，清空完成时间
+        assertTrue(repository.setStatus(id, TaskStatus.IN_PROGRESS))
+        val reopened = repository.getTask(id)!!
+        assertEquals(TaskStatus.IN_PROGRESS, reopened.status)
+        assertNull(reopened.completedAt)
+
+        val history = repository.observeHistory(id).first()
+        assertEquals(
+            listOf("status", "status", "status", "create"),
+            history.map { it.changeType },
+        )
+        assertEquals("2", history[0].fromValue)
+        assertEquals("1", history[0].toValue)
+    }
+
+    @Test
+    fun setStatus_illegalOrMissing_returnsFalseWithoutHistory() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "任务"))!!
+
+        // 未开始不能切回未开始，也不能切到不存在的状态
+        assertFalse(repository.setStatus(id, TaskStatus.NOT_STARTED))
+        assertFalse(repository.setStatus(id, 99))
+        assertFalse(repository.setStatus(999L, TaskStatus.COMPLETED))
+
+        assertEquals(TaskStatus.NOT_STARTED, repository.getTask(id)!!.status)
+        assertEquals(1, repository.getTask(id)!!.version)
+        assertEquals(listOf("create"), repository.observeHistory(id).first().map { it.changeType })
+
+        // 进行中不能回退到未开始
+        assertTrue(repository.setStatus(id, TaskStatus.IN_PROGRESS))
+        assertFalse(repository.setStatus(id, TaskStatus.NOT_STARTED))
+        assertEquals(TaskStatus.IN_PROGRESS, repository.getTask(id)!!.status)
+    }
+
+    @Test
+    fun observeTask_emitsTaskAndNullAfterDelete() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "任务"))!!
+
+        assertEquals("任务", repository.observeTask(id).first()?.title)
+        assertNull(repository.observeTask(999L).first())
+
+        repository.deleteTask(id)
+        // 已软删除的任务对详情页不可见
+        assertNull(repository.observeTask(id).first())
+    }
+
+    @Test
+    fun observeHistory_returnsNewestFirst() = runBlocking {
+        val id = repository.addTask(TaskDraft(title = "任务"))!!
+        repository.setStatus(id, TaskStatus.IN_PROGRESS)
+
+        val history = repository.observeHistory(id).first()
+
+        assertEquals(listOf("status", "create"), history.map { it.changeType })
+        assertEquals(id, history[0].taskId)
+        assertEquals("0", history[0].fromValue)
+        assertEquals("1", history[0].toValue)
+    }
+
+    @Test
+    fun observeTaskStats_recalculatesFromVisibleTasks() = runBlocking {
+        val zone = ZoneId.systemDefault()
+        val now = LocalDateTime.of(2026, 12, 9, 15, 0).atZone(zone).toInstant().toEpochMilli()
+        val laterToday = LocalDateTime.of(2026, 12, 9, 18, 0).atZone(zone).toInstant().toEpochMilli()
+        val earlierToday = LocalDateTime.of(2026, 12, 9, 10, 0).atZone(zone).toInstant().toEpochMilli()
+        repository.addTask(TaskDraft(title = "今天晚些到期", dueAt = laterToday))
+        val overdueId = repository.addTask(TaskDraft(title = "已逾期", dueAt = earlierToday))!!
+
+        val stats = repository.observeTaskStats(nowProvider = { now }).first()
+        assertEquals(2, stats.todayDueCount)
+        assertEquals(1, stats.overdueCount)
+        assertEquals(2, stats.weekDueCount)
+
+        // 完成逾期任务后，逾期数实时减少
+        repository.setStatus(overdueId, TaskStatus.COMPLETED)
+        val updated = repository.observeTaskStats(nowProvider = { now }).first()
+        assertEquals(0, updated.overdueCount)
+        assertEquals(2, updated.todayDueCount)
+
+        // 软删除后不再参与统计
+        repository.deleteTask(overdueId)
+        val afterDelete = repository.observeTaskStats(nowProvider = { now }).first()
+        assertEquals(1, afterDelete.todayDueCount)
+        assertEquals(1, afterDelete.weekDueCount)
     }
 
     @Test

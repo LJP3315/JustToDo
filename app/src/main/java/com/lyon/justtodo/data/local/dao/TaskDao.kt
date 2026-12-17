@@ -7,7 +7,9 @@ import androidx.room3.Transaction
 import com.lyon.justtodo.data.local.entity.TaskEntity
 import com.lyon.justtodo.data.local.entity.TaskHistoryEntity
 import com.lyon.justtodo.domain.model.Task
+import com.lyon.justtodo.domain.model.TaskChangeType
 import com.lyon.justtodo.domain.model.TaskStatus
+import com.lyon.justtodo.domain.model.TaskStatusRules
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -63,6 +65,10 @@ interface TaskDao {
     /** 按主键查任务，供事务方法内部使用。 */
     @Query("SELECT * FROM task WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): TaskEntity?
+
+    /** 观察单条任务（含软删除标记），供任务详情页实时刷新。 */
+    @Query("SELECT * FROM task WHERE id = :id LIMIT 1")
+    fun observeById(id: Long): Flow<TaskEntity?>
 
     /**
      * 查询在 [until] 之前到期、且未完成、未删除、尚未提醒过的任务，供启动巡检补排提醒（BR-3.7）。
@@ -156,7 +162,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "create",
+                changeType = TaskChangeType.CREATE,
                 fromValue = null,
                 toValue = TaskStatus.NOT_STARTED.toString(),
                 changedAt = now,
@@ -167,24 +173,54 @@ interface TaskDao {
 
     /**
      * 切换完成状态并写一条 status 历史（同一事务）。
-     * 已完成 → 未开始；未开始／进行中 → 已完成（同时记录完成时间）。
+     * 已完成 → 进行中（重开，清空完成时间）；未开始／进行中 → 已完成（记录完成时间）。
+     * 已删除或状态非法的任务不做任何变更。
      */
     @Transaction
     suspend fun toggleStatusWithHistory(id: Long, now: Long) {
         val task = getById(id) ?: return
-        val newStatus =
-            if (task.status == TaskStatus.COMPLETED) TaskStatus.NOT_STARTED else TaskStatus.COMPLETED
+        if (task.isDeleted == 1) return
+        val newStatus = TaskStatusRules.toggleTarget(task.status)
+        if (!TaskStatusRules.canTransition(task.status, newStatus)) return
         val completedAt = if (newStatus == TaskStatus.COMPLETED) now else null
         updateStatus(id = id, status = newStatus, completedAt = completedAt, now = now)
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "status",
+                changeType = TaskChangeType.STATUS,
                 fromValue = task.status.toString(),
                 toValue = newStatus.toString(),
                 changedAt = now,
             )
         )
+    }
+
+    /**
+     * 按状态机流转到 [targetStatus] 并写一条 status 历史（同一事务，T41 / BR-4.1）。
+     *
+     * 合法流转只有 0→1、0→2、1→2、2→1；切到已完成时写入完成时间，
+     * 重开（2→1）及其它非完成目标状态都会清空完成时间（BR-4.4）。
+     *
+     * @return true 表示流转成功；任务不存在、已删除、原地不动或非法流转时返回 false，不写历史
+     */
+    @Transaction
+    suspend fun setStatusWithHistory(id: Long, targetStatus: Int, now: Long): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        if (!TaskStatusRules.canTransition(task.status, targetStatus)) return false
+
+        val completedAt = if (targetStatus == TaskStatus.COMPLETED) now else null
+        updateStatus(id = id, status = targetStatus, completedAt = completedAt, now = now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = TaskChangeType.STATUS,
+                fromValue = task.status.toString(),
+                toValue = targetStatus.toString(),
+                changedAt = now,
+            )
+        )
+        return true
     }
 
     /**
@@ -219,7 +255,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "edit",
+                changeType = TaskChangeType.EDIT,
                 fromValue = snapshotOf(task),
                 toValue = snapshotOf(
                     title = title,
@@ -247,7 +283,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "delete",
+                changeType = TaskChangeType.DELETE,
                 fromValue = "0",
                 toValue = "1",
                 changedAt = now,
@@ -268,7 +304,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "restore",
+                changeType = TaskChangeType.RESTORE,
                 fromValue = "1",
                 toValue = "0",
                 changedAt = now,
@@ -296,7 +332,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "remind",
+                changeType = TaskChangeType.REMIND,
                 fromValue = task.remindState.toString(),
                 toValue = Task.REMIND_DONE.toString(),
                 changedAt = now,
@@ -317,13 +353,13 @@ interface TaskDao {
     suspend fun markCompletedWithHistory(id: Long, now: Long): Boolean {
         val task = getById(id) ?: return false
         if (task.isDeleted == 1) return false
-        if (task.status == TaskStatus.COMPLETED) return false
+        if (!TaskStatusRules.canTransition(task.status, TaskStatus.COMPLETED)) return false
 
         updateStatus(id = id, status = TaskStatus.COMPLETED, completedAt = now, now = now)
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "status",
+                changeType = TaskChangeType.STATUS,
                 fromValue = task.status.toString(),
                 toValue = TaskStatus.COMPLETED.toString(),
                 changedAt = now,
@@ -349,7 +385,7 @@ interface TaskDao {
         insertHistory(
             TaskHistoryEntity(
                 taskId = id,
-                changeType = "snooze",
+                changeType = TaskChangeType.SNOOZE,
                 fromValue = task.remindState.toString(),
                 toValue = Task.REMIND_NOT_REMINDED.toString(),
                 changedAt = now,
