@@ -103,6 +103,199 @@ interface TaskDao {
     @Query("SELECT id FROM task")
     suspend fun getAllIds(): List<Long>
 
+    /**
+     * 查询所有未删除、带重复规则且有到期时间的任务（EF-1 启动巡检）。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND repeat_rule IS NOT NULL AND due_at IS NOT NULL
+        ORDER BY due_at ASC
+        """
+    )
+    suspend fun getRepeatingTasks(): List<TaskEntity>
+
+    /**
+     * 同一系列里是否已存在指定到期时刻的实例（含已软删除），生成前用于查重。
+     *
+     * 包含已删除实例是刻意的：用户「仅删除本次」后，巡检不能把这个时刻重新生成出来。
+     */
+    @Query(
+        "SELECT * FROM task WHERE repeat_parent_id = :seriesId AND due_at = :dueAt LIMIT 1"
+    )
+    suspend fun findInstanceAt(seriesId: Long, dueAt: Long): TaskEntity?
+
+    /**
+     * 查询同一系列里到期时间晚于 [afterDue] 且仍未完成的实例，
+     * 用于「本次及未来」删除与改期后重建。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE repeat_parent_id = :seriesId AND is_deleted = 0 AND status <> 2
+            AND id <> :excludeId AND due_at IS NOT NULL AND due_at > :afterDue
+        ORDER BY due_at ASC
+        """
+    )
+    suspend fun getPendingFutureInstances(
+        seriesId: Long,
+        afterDue: Long,
+        excludeId: Long,
+    ): List<TaskEntity>
+
+    /**
+     * 观察同一系列里尚未完成的实例（含模板本身），按到期时间升序。
+     * 详情页据此展示「下一次」时间。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND status <> 2 AND repeat_parent_id = :seriesId
+        ORDER BY due_at ASC
+        """
+    )
+    fun observePendingInstances(seriesId: Long): Flow<List<TaskEntity>>
+
+    /** 只改到期时间，用于模板改期后对齐尚未完成的未来实例（AC-5.4）。 */
+    @Query(
+        "UPDATE task SET due_at = :dueAt, updated_at = :now, version = version + 1 " +
+            "WHERE id = :id AND is_deleted = 0"
+    )
+    suspend fun updateDueAt(id: Long, dueAt: Long, now: Long): Int
+
+    /** 清除整个系列（模板 + 实例）的重复规则，结束自动生成。 */
+    @Query(
+        "UPDATE task SET repeat_rule = NULL, updated_at = :now " +
+            "WHERE is_deleted = 0 AND (id = :seriesId OR repeat_parent_id = :seriesId)"
+    )
+    suspend fun clearRepeatRuleForSeries(seriesId: Long, now: Long)
+
+    /**
+     * 结束重复并写一条 repeat_end 历史（同一事务）。
+     *
+     * 系列里的每个任务都保存了规则副本，只改当前任务无法阻止后续实例继续生成，
+     * 因此要清掉整个系列的 repeat_rule。
+     *
+     * @param fromRule 结束前的规则，仅用于历史展示
+     * @return true 表示已结束；任务不存在或已删除时返回 false
+     */
+    @Transaction
+    suspend fun endRepeatWithHistory(id: Long, fromRule: String?, now: Long): Boolean {
+        val task = getById(id) ?: return false
+        if (task.isDeleted == 1) return false
+        val seriesId = task.repeatParentId ?: task.id
+        clearRepeatRuleForSeries(seriesId, now)
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = TaskChangeType.REPEAT_END,
+                fromValue = fromRule,
+                toValue = null,
+                changedAt = now,
+            )
+        )
+        return true
+    }
+
+    /**
+     * 定期任务生成下一次实例并写历史（同一事务，EF-1 / BR-5.3、BR-5.4）。
+     *
+     * 新实例继承源任务的标题、分类、优先级、备注与提醒提前量，
+     * 并通过 repeat_parent_id 指向系列模板；同一系列、同一到期时刻只生成一次。
+     *
+     * @param sourceId 触发生成的当前任务（模板或实例）
+     * @param nextDueAt 下一次到期时间
+     * @param remark 写入源任务历史的中文备注
+     * @return 新实例 id；源任务不存在、无规则或已有同到期时刻实例时返回 null
+     */
+    @Transaction
+    suspend fun generateNextInstanceWithHistory(
+        sourceId: Long,
+        nextDueAt: Long,
+        now: Long,
+        remark: String?,
+    ): Long? {
+        val source = getById(sourceId) ?: return null
+        if (source.isDeleted == 1) return null
+        val rule = source.repeatRule ?: return null
+        val seriesId = source.repeatParentId ?: source.id
+        // BR-5.4：完成与提醒两条触发路径可能先后发生，按到期时刻查重，避免重复生成。
+        if (findInstanceAt(seriesId, nextDueAt) != null) return null
+
+        val id = insert(
+            TaskEntity(
+                title = source.title,
+                note = source.note,
+                categoryId = source.categoryId,
+                dueAt = nextDueAt,
+                remindOffsetMin = source.remindOffsetMin,
+                priority = source.priority,
+                status = TaskStatus.NOT_STARTED,
+                remindState = Task.REMIND_NOT_REMINDED,
+                repeatRule = rule,
+                repeatParentId = seriesId,
+                createdAt = now,
+                updatedAt = now,
+            )
+        )
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = source.id,
+                changeType = TaskChangeType.REPEAT,
+                fromValue = source.dueAt?.toString(),
+                toValue = nextDueAt.toString(),
+                changedAt = now,
+                remark = remark,
+            )
+        )
+        insertHistory(
+            TaskHistoryEntity(
+                taskId = id,
+                changeType = TaskChangeType.CREATE,
+                fromValue = null,
+                toValue = TaskStatus.NOT_STARTED.toString(),
+                changedAt = now,
+            )
+        )
+        return id
+    }
+
+    /**
+     * 「删除本次及未来」：软删除当前任务与同一系列中尚未完成的后继实例（BR-5.5）。
+     *
+     * 已完成的实例是历史记录，永远保留；当前任务不在系列中时退化为普通删除。
+     *
+     * @return 被软删除的任务 id 列表，调用方据此取消闹钟
+     */
+    @Transaction
+    suspend fun softDeleteWithFutureHistory(id: Long, now: Long): List<Long> {
+        val task = getById(id) ?: return emptyList()
+        if (task.isDeleted == 1) return emptyList()
+
+        val targets = mutableListOf(task)
+        if (task.repeatRule != null) {
+            val seriesId = task.repeatParentId ?: task.id
+            targets += getPendingFutureInstances(
+                seriesId = seriesId,
+                afterDue = task.dueAt ?: Long.MIN_VALUE,
+                excludeId = id,
+            )
+        }
+        targets.forEach { target ->
+            softDelete(target.id, now)
+            insertHistory(
+                TaskHistoryEntity(
+                    taskId = target.id,
+                    changeType = TaskChangeType.DELETE,
+                    fromValue = "0",
+                    toValue = "1",
+                    changedAt = now,
+                )
+            )
+        }
+        return targets.map { it.id }
+    }
+
     /** 插入任务，返回自增主键。 */
     @Insert
     suspend fun insert(task: TaskEntity): Long
@@ -172,6 +365,7 @@ interface TaskDao {
             due_at = :dueAt,
             remind_offset_min = :remindOffsetMin,
             priority = :priority,
+            repeat_rule = :repeatRule,
             updated_at = :now,
             version = version + 1
         WHERE id = :id AND is_deleted = 0
@@ -185,6 +379,7 @@ interface TaskDao {
         dueAt: Long?,
         remindOffsetMin: Int?,
         priority: Int,
+        repeatRule: String?,
         now: Long,
     ): Int
 
@@ -273,6 +468,7 @@ interface TaskDao {
         dueAt: Long?,
         remindOffsetMin: Int?,
         priority: Int,
+        repeatRule: String?,
         now: Long,
     ): Boolean {
         val task = getById(id) ?: return false
@@ -285,6 +481,7 @@ interface TaskDao {
             dueAt = dueAt,
             remindOffsetMin = remindOffsetMin,
             priority = priority,
+            repeatRule = repeatRule,
             now = now,
         )
         if (affected == 0) return false
@@ -300,6 +497,7 @@ interface TaskDao {
                     dueAt = dueAt,
                     remindOffsetMin = remindOffsetMin,
                     priority = priority,
+                    repeatRule = repeatRule,
                 ),
                 changedAt = now,
             )
@@ -440,9 +638,15 @@ private fun snapshotOf(task: TaskEntity): String = snapshotOf(
     dueAt = task.dueAt,
     remindOffsetMin = task.remindOffsetMin,
     priority = task.priority,
+    repeatRule = task.repeatRule,
 )
 
-/** 编辑历史的后值快照，格式与 [snapshotOf] 保持一致。 */
+/**
+ * 编辑历史的后值快照，格式与 [snapshotOf] 保持一致。
+ *
+ * 重复规则放在最后，且用分号分隔；规则本身含分号（FREQ=WEEKLY;BYDAY=MO），
+ * 因此沿用「最后一段为 repeatRule」的解析约定（见 HistoryFormatter）。
+ */
 private fun snapshotOf(
     title: String,
     note: String?,
@@ -450,6 +654,8 @@ private fun snapshotOf(
     dueAt: Long?,
     remindOffsetMin: Int?,
     priority: Int,
+    repeatRule: String?,
 ): String =
     "title=$title; note=${note.orEmpty()}; categoryId=$categoryId; " +
-        "dueAt=${dueAt ?: "null"}; remindOffsetMin=${remindOffsetMin ?: "null"}; priority=$priority"
+        "dueAt=${dueAt ?: "null"}; remindOffsetMin=${remindOffsetMin ?: "null"}; priority=$priority; " +
+        "repeatRule=${repeatRule ?: "null"}"

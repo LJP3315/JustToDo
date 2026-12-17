@@ -197,6 +197,44 @@ class HistoryFormatterTest {
     }
 
     @Test
+    fun repeatAndRepeatEnd_showChineseTitles() {
+        val repeat = HistoryFormatter.describe(
+            history(
+                TaskChangeType.REPEAT,
+                fromValue = "1000",
+                toValue = "2000",
+                remark = "下一次：03-02 08:00",
+            )
+        )
+        assertEquals("生成下一次任务", repeat.title)
+        assertEquals("下一次：03-02 08:00", repeat.detail)
+        assertEquals(HistoryIcon.REPEAT, repeat.icon)
+
+        val end = HistoryFormatter.describe(
+            history(TaskChangeType.REPEAT_END, fromValue = "FREQ=DAILY", toValue = null)
+        )
+        assertEquals("结束重复", end.title)
+        assertEquals("该任务不再自动生成下一次", end.detail)
+        assertEquals(HistoryIcon.REPEAT_END, end.icon)
+    }
+
+    @Test
+    fun edit_repeatRuleChange_isTranslatedToChinese() {
+        val from = "title=晨读; note=; categoryId=1; dueAt=null; " +
+            "remindOffsetMin=null; priority=1; repeatRule=null"
+        val to = "title=晨读; note=; categoryId=1; dueAt=null; " +
+            "remindOffsetMin=null; priority=1; repeatRule=FREQ=WEEKLY;BYDAY=MO,WE"
+
+        val display = HistoryFormatter.describe(
+            history(TaskChangeType.EDIT, fromValue = from, toValue = to),
+            categoryNames = mapOf(1L to "学习"),
+            zone = zone,
+        )
+
+        assertEquals("重复：不重复 → 每周一、周三", display.detail)
+    }
+
+    @Test
     fun unknownChangeType_usesGenericFallbackAndRemark() {
         val display = HistoryFormatter.describe(
             history("sync", remark = "来自云端")
@@ -222,6 +260,8 @@ class HistoryFormatterTest {
             TaskChangeType.SNOOZE,
             TaskChangeType.DELETE,
             TaskChangeType.RESTORE,
+            TaskChangeType.REPEAT,
+            TaskChangeType.REPEAT_END,
         )
 
         for (type in types) {

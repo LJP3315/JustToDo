@@ -60,6 +60,7 @@ data class Task(
  * 避免界面层直接构造完整实体。
  *
  * @property id 编辑已有任务时非空；新建时为 null
+ * @property repeatRule 简化 RRULE；null 表示不重复
  */
 data class TaskDraft(
     val id: Long? = null,
@@ -69,6 +70,7 @@ data class TaskDraft(
     val dueAt: Long? = null,
     val remindOffsetMin: Int? = null,
     val priority: Int = Task.PRIORITY_MEDIUM,
+    val repeatRule: String? = null,
 )
 
 /**

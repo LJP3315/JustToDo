@@ -11,6 +11,7 @@ import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.CategoryCount
 import com.lyon.justtodo.domain.model.CategoryResult
 import com.lyon.justtodo.domain.model.CategoryRules
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.domain.model.TaskHistory
@@ -20,8 +21,10 @@ import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.domain.model.ThemeMode
 import com.lyon.justtodo.domain.reminder.ReminderScheduler
 import com.lyon.justtodo.domain.reminder.ReminderTime
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -71,6 +74,14 @@ class AppRepository(
     /** 观察某任务的历史时间线（按变更时间倒序，最新的在前）。 */
     fun observeHistory(taskId: Long): Flow<List<TaskHistory>> =
         taskHistoryDao.observeForTask(taskId).map { list -> list.map { it.toDomain() } }
+
+    /**
+     * 观察同一系列里尚未完成的实例（EF-1），按到期时间升序。
+     *
+     * @param seriesId 系列模板 id（模板的 id，或其 repeat_parent_id）
+     */
+    fun observePendingInstances(seriesId: Long): Flow<List<Task>> =
+        taskDao.observePendingInstances(seriesId).map { list -> list.map { it.toDomain() } }
 
     /**
      * 观察首页统计数据（T43）：任务变化时实时重算，不落库。
@@ -216,6 +227,8 @@ class AppRepository(
                 remindOffsetMin = draft.remindOffsetMin,
                 priority = draft.priority,
                 status = TaskStatus.NOT_STARTED,
+                // 没有到期时间的任务无法推算后续实例，规则对它没有意义（EF-1）。
+                repeatRule = draft.repeatRule?.takeIf { draft.dueAt != null },
                 createdAt = now,
                 updatedAt = now,
             ),
@@ -248,6 +261,8 @@ class AppRepository(
         } else {
             ensureDefaultCategoryId(now)
         }
+        val repeatRule = draft.repeatRule?.takeIf { draft.dueAt != null }
+        val before = taskDao.getById(id)
         val updated = taskDao.updateWithHistory(
             id = id,
             title = text,
@@ -256,17 +271,35 @@ class AppRepository(
             dueAt = draft.dueAt,
             remindOffsetMin = draft.remindOffsetMin,
             priority = draft.priority,
+            repeatRule = repeatRule,
             now = now,
         )
-        if (updated) refreshReminder(id)
-        return updated
+        if (!updated) return false
+        refreshReminder(id)
+        // AC-5.4：修改模板后，已存在但尚未完成的未来实例跟随新地址重排，
+        // 已完成的历史实例保持不变。
+        if (repeatRule != null && draft.dueAt != null) {
+            syncFutureInstances(
+                templateId = id,
+                previousDueAt = before?.dueAt,
+                previousRule = before?.repeatRule,
+            )
+        }
+        return true
     }
 
     /** 勾选／取消勾选任务，并记录状态变更历史（已完成再次勾选 → 重开为进行中，BR-4.1）。 */
     suspend fun toggleTask(id: Long) {
-        taskDao.toggleStatusWithHistory(id, System.currentTimeMillis())
-        // 完成后取消提醒；重开时按最新时间重新登记。
-        refreshReminder(id)
+        val now = System.currentTimeMillis()
+        val before = getTask(id)?.status
+        taskDao.toggleStatusWithHistory(id, now)
+        // 完成后取消提醒并生成下一次实例；重开时按最新时间重新登记。
+        if (before != TaskStatus.COMPLETED && getTask(id)?.status == TaskStatus.COMPLETED) {
+            reminderScheduler?.cancel(id)
+            generateNextInstance(id, now)
+        } else {
+            refreshReminder(id)
+        }
     }
 
     /**
@@ -278,10 +311,12 @@ class AppRepository(
      * @return true 表示流转成功；任务不存在、已删除、原地不动或非法流转时返回 false
      */
     suspend fun setStatus(id: Long, targetStatus: Int): Boolean {
-        val changed = taskDao.setStatusWithHistory(id, targetStatus, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val changed = taskDao.setStatusWithHistory(id, targetStatus, now)
         if (changed) {
             if (targetStatus == TaskStatus.COMPLETED) {
                 reminderScheduler?.cancel(id)
+                generateNextInstance(id, now)
             } else {
                 refreshReminder(id)
             }
@@ -289,10 +324,40 @@ class AppRepository(
         return changed
     }
 
-    /** 软删除任务，并记录删除历史。 */
+    /**
+     * 软删除任务，并记录删除历史。
+     *
+     * 定期任务的实例或模板只删除这一次；由界面调 [deleteTaskWithFutureInstances]
+     * 处理「本次及未来」。
+     */
     suspend fun deleteTask(id: Long) {
         taskDao.softDeleteWithHistory(id, System.currentTimeMillis())
         reminderScheduler?.cancel(id)
+    }
+
+    /**
+     * 删除当前任务及同一系列中尚未完成的未来实例（BR-5.5）。
+     *
+     * 已完成的实例作为历史保留；返回被删除的任务 id，界面据此提供撤销。
+     *
+     * @return 被软删除的任务 id 列表
+     */
+    suspend fun deleteTaskWithFutureInstances(id: Long): List<Long> {
+        val now = System.currentTimeMillis()
+        val deleted = taskDao.softDeleteWithFutureHistory(id, now)
+        deleted.forEach { reminderScheduler?.cancel(it) }
+        return deleted
+    }
+
+    /**
+     * 结束定期任务的重复（EF-1）：清除整个系列的规则并写 repeat_end 历史。
+     *
+     * @return true 表示规则已结束；任务不存在或已删除时返回 false
+     */
+    suspend fun endRepeat(id: Long): Boolean {
+        val now = System.currentTimeMillis()
+        val rule = getTask(id)?.repeatRule
+        return taskDao.endRepeatWithHistory(id, rule, now)
     }
 
     /** 撤销软删除，并记录恢复历史。 */
@@ -310,8 +375,12 @@ class AppRepository(
      * @return true 表示本次确实完成了任务
      */
     suspend fun completeTask(id: Long): Boolean {
-        val completed = taskDao.markCompletedWithHistory(id, System.currentTimeMillis())
-        if (completed) reminderScheduler?.cancel(id)
+        val now = System.currentTimeMillis()
+        val completed = taskDao.markCompletedWithHistory(id, now)
+        if (completed) {
+            reminderScheduler?.cancel(id)
+            generateNextInstance(id, now)
+        }
         return completed
     }
 
@@ -339,21 +408,102 @@ class AppRepository(
      */
     suspend fun consumeReminder(id: Long): Task? {
         if (!isNotificationEnabled()) return null
-        return taskDao.consumeReminderWithHistory(id, System.currentTimeMillis())?.toDomain()
+        val now = System.currentTimeMillis()
+        val task = taskDao.consumeReminderWithHistory(id, now) ?: return null
+        // BR-5.4：提醒发出后也可以先行生成下一次；与完成路径按到期时刻查重，不会重复。
+        generateNextInstance(id, now)
+        return task.toDomain()
     }
 
     /**
      * 启动／开机巡检：补排未来 48 小时内到期的提醒（BR-3.7）。
      *
      * 设备重启或应用被杀后系统可能丢失闹钟，统一在这里重建。
-     * 通知总开关关闭时不排期。
+     * 定期任务的补生成先于通知开关判断：关闭通知不影响任务循环（EF-1）。
      */
     suspend fun rescheduleUpcomingReminders() {
+        val now = System.currentTimeMillis()
+        catchUpRepeatInstances(now)
         if (reminderScheduler == null) return
         if (!isNotificationEnabled()) return
-        val until = System.currentTimeMillis() + RESCHEDULE_WINDOW_MILLIS
+        val until = now + RESCHEDULE_WINDOW_MILLIS
         taskDao.getActiveTasksDueBefore(until).forEach { refreshReminder(it.id) }
     }
+
+    /**
+     * 定期任务的启动巡检（BR-5.4）：
+     * 已过期待完成、但还没有生成后继实例时补生成一次，每个系列最多补 1 条，避免一次生成一大串。
+     */
+    private suspend fun catchUpRepeatInstances(now: Long) {
+        val seriesSeen = mutableSetOf<Long>()
+        taskDao.getRepeatingTasks()
+            .filter { it.status != TaskStatus.COMPLETED }
+            .filter { (it.dueAt ?: Long.MAX_VALUE) <= now }
+            .forEach { task ->
+                val seriesId = task.repeatParentId ?: task.id
+                if (!seriesSeen.add(seriesId)) return@forEach
+                generateNextInstance(task.id, now)
+            }
+    }
+
+    /**
+     * 为已完成的定期任务生成下一次实例（BR-5.4 / BR-5.6）。
+     *
+     * 规则缺省、没有到期时间或已存在同一到期时刻的实例时不做任何事；
+     * 新实例的提醒沿用 FR-3 的闹钟链路，由 [refreshReminder] 统一登记。
+     */
+    private suspend fun generateNextInstance(sourceId: Long, now: Long) {
+        val source = taskDao.getById(sourceId) ?: return
+        val rule = RepeatRule.parse(source.repeatRule) ?: return
+        val dueAt = source.dueAt ?: return
+        val nextDueAt = rule.nextOccurrence(dueAt) ?: return
+        val newId = taskDao.generateNextInstanceWithHistory(
+            sourceId = sourceId,
+            nextDueAt = nextDueAt,
+            now = now,
+            remark = "下一次：${formatShortDateTime(nextDueAt)}",
+        ) ?: return
+        refreshReminder(newId)
+    }
+
+    /**
+     * AC-5.4：修改系列模板后，把由旧规则推导出的那一条未来实例对齐到新时刻。
+     *
+     * 只处理「模板」本身（实例的 repeat_parent_id 非空时不向后传递），
+     * 并且只重排「上一次到期时间按旧规则推导出的下一次」这条实例：
+     * 如果系列已经推进得更远（更靠后的实例已完成），就不回拨，避免覆盖历史。
+     * 已完成实例永远不动。
+     *
+     * @param previousDueAt 编辑前的到期时间；null 表示原本没有到期时间，无需对齐
+     * @param previousRule 编辑前的规则副本；null 表示原本不重复
+     */
+    private suspend fun syncFutureInstances(
+        templateId: Long,
+        previousDueAt: Long?,
+        previousRule: String?,
+    ) {
+        val template = taskDao.getById(templateId) ?: return
+        if (template.repeatParentId != null) return
+        val rule = RepeatRule.parse(template.repeatRule) ?: return
+        val dueAt = template.dueAt ?: return
+        if (previousDueAt == null) return
+        val oldNext = RepeatRule.parse(previousRule)?.nextOccurrence(previousDueAt) ?: return
+        val nextDueAt = rule.nextOccurrence(dueAt) ?: return
+        if (oldNext == nextDueAt) return
+
+        val instance = taskDao.getPendingFutureInstances(
+            seriesId = templateId,
+            afterDue = Long.MIN_VALUE,
+            excludeId = templateId,
+        ).firstOrNull { it.dueAt == oldNext } ?: return
+        val now = System.currentTimeMillis()
+        taskDao.updateDueAt(instance.id, nextDueAt, now)
+        refreshReminder(instance.id)
+    }
+
+    /** 详情页/历史里使用的短日期时间：MM-dd HH:mm。 */
+    private fun formatShortDateTime(millis: Long): String =
+        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(SHORT_DATE_FORMATTER)
 
     /**
      * 按任务最新数据登记提醒，并把提醒状态同步到数据库：
@@ -823,5 +973,8 @@ class AppRepository(
 
         /** 稍后提醒写入历史时的备注文案。 */
         private const val SNOOZE_REMARK = "稍后 10 分钟"
+
+        private val SHORT_DATE_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("MM-dd HH:mm")
     }
 }

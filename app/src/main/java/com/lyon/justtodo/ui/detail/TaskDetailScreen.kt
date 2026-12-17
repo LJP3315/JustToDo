@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyon.justtodo.domain.model.Category
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskHistory
 import com.lyon.justtodo.domain.model.TaskStatus
@@ -203,13 +205,18 @@ fun TaskDetailScreen(
 
     if (showDeleteConfirm) {
         val title = state.task?.title ?: "任务"
+        val repeating = state.task?.repeatRule != null
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = CardBg,
             title = { Text(text = "删除任务", color = TextMain, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    text = "确定删除「$title」吗？删除后可在首页撤销恢复。",
+                    text = if (repeating) {
+                        "「$title」是定期任务。只删除这一次，还是连同之后尚未完成的实例一起删除？已完成的实例会保留。"
+                    } else {
+                        "确定删除「$title」吗？删除后可在首页撤销恢复。"
+                    },
                     color = TextSub,
                 )
             },
@@ -221,15 +228,30 @@ fun TaskDetailScreen(
                     }
                 ) {
                     Text(
-                        text = "删除",
+                        text = if (repeating) "仅本次" else "删除",
                         color = MaterialTheme.colorScheme.error,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text(text = "取消", color = TextSub)
+                if (repeating) {
+                    TextButton(
+                        onClick = {
+                            showDeleteConfirm = false
+                            viewModel.deleteWithFuture()
+                        }
+                    ) {
+                        Text(
+                            text = "本次及未来",
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    TextButton(onClick = { showDeleteConfirm = false }) {
+                        Text(text = "取消", color = TextSub)
+                    }
                 }
             },
         )
@@ -270,6 +292,7 @@ private fun DetailContent(
             notificationsAllowed = notificationsAllowed,
             exactAlarmAvailable = exactAlarmAvailable,
             nowMillis = nowMillis,
+            nextOccurrenceAt = state.nextOccurrenceAt,
         )
         HistorySection(history = state.history, categoryNames = state.categoryNames)
         Spacer(Modifier.height(16.dp))
@@ -347,6 +370,7 @@ private fun InfoCard(
     notificationsAllowed: Boolean,
     exactAlarmAvailable: Boolean,
     nowMillis: Long,
+    nextOccurrenceAt: Long?,
 ) {
     val overdue = isOverdue(task.isCompleted, task.dueAt, nowMillis)
     Surface(
@@ -428,6 +452,35 @@ private fun InfoCard(
                         if (overdue) {
                             Text(text = "已超过到期时间，尚未完成", color = ErrorRed, fontSize = 12.sp)
                         }
+                    }
+                }
+            }
+            // 重复（EF-1）：显示规则的中文描述与下一实例；不重复的任务不展示
+            RepeatRule.parse(task.repeatRule)?.let { rule ->
+                InfoRow(label = "重复") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                tint = Indigo,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(text = rule.describe(), color = TextMain, fontSize = 14.sp)
+                        }
+                        val nextAt = nextOccurrenceAt
+                        Text(
+                            text = when {
+                                nextAt != null -> "下一次：${formatFullDateTime(nextAt)}"
+                                task.isCompleted -> "暂无未完成的后续实例"
+                                else -> "完成后自动生成下一次并排好提醒"
+                            },
+                            color = TextSub,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }
@@ -638,6 +691,8 @@ private fun historyIcon(icon: HistoryIcon): ImageVector = when (icon) {
     HistoryIcon.SNOOZE -> Icons.Filled.KeyboardArrowDown
     HistoryIcon.DELETE -> Icons.Filled.Delete
     HistoryIcon.RESTORE -> Icons.Filled.KeyboardArrowUp
+    HistoryIcon.REPEAT -> Icons.Filled.Refresh
+    HistoryIcon.REPEAT_END -> Icons.Filled.Close
     HistoryIcon.OTHER -> Icons.Filled.Info
 }
 
@@ -647,6 +702,8 @@ private fun historyTint(icon: HistoryIcon): Color = when (icon) {
     HistoryIcon.COMPLETE -> SuccessGreen
     HistoryIcon.REOPEN, HistoryIcon.REMIND -> WarningOrange
     HistoryIcon.DELETE -> ErrorRed
+    HistoryIcon.REPEAT -> Indigo
+    HistoryIcon.REPEAT_END -> WarningOrange
     HistoryIcon.OTHER -> TextSub
 }
 

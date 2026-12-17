@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.ui.category.CategoryEditorDialog
 import com.lyon.justtodo.ui.theme.Bg
@@ -69,6 +72,7 @@ import com.lyon.justtodo.ui.theme.Indigo
 import com.lyon.justtodo.ui.theme.PriorityStyle
 import com.lyon.justtodo.ui.theme.TextMain
 import com.lyon.justtodo.ui.theme.TextSub
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -240,6 +244,18 @@ fun TaskEditScreen(
                         }
                     }
                 }
+            }
+
+            // 重复（EF-1）：没有到期时间就无法推算下一次，开关关闭时不展示
+            if (state.hasDueDate) {
+                RepeatSection(
+                    state = state,
+                    onFrequencyChange = viewModel::onRepeatFrequencyChange,
+                    onIntervalChange = viewModel::onRepeatIntervalChange,
+                    onWeekdayToggle = viewModel::onRepeatWeekdayToggle,
+                    onMonthDayChange = viewModel::onRepeatMonthDayChange,
+                    onEndRepeat = viewModel::endRepeat,
+                )
             }
 
             // 高级字段默认收起：新建时页面更短，编辑已有任务时自动展开
@@ -514,6 +530,151 @@ private fun SectionTitle(text: String) {
         fontWeight = FontWeight.SemiBold,
     )
 }
+
+/**
+ * 重复设置（EF-1）。
+ *
+ * 频率用横向 FilterChip 选择；选中「每天」后可调「每 N 天」，
+ * 「每周」用星期多选，「每月」用日期步进器（1～31，短月份在生成时顺延）。
+ */
+@Composable
+private fun RepeatSection(
+    state: TaskEditUiState,
+    onFrequencyChange: (RepeatFrequencyOption) -> Unit,
+    onIntervalChange: (Int) -> Unit,
+    onWeekdayToggle: (DayOfWeek) -> Unit,
+    onMonthDayChange: (Int) -> Unit,
+    onEndRepeat: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle("重复")
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            RepeatFrequencyOption.entries.forEach { option ->
+                FilterChip(
+                    selected = state.repeatFrequency == option,
+                    onClick = { onFrequencyChange(option) },
+                    label = { Text(option.label) },
+                )
+            }
+        }
+
+        when (state.repeatFrequency) {
+            RepeatFrequencyOption.NO_REPEAT -> Unit
+
+            RepeatFrequencyOption.DAILY -> {
+                StepperRow(
+                    label = "频率",
+                    valueText = if (state.repeatInterval == 1) {
+                        "每天"
+                    } else {
+                        "每 ${state.repeatInterval} 天"
+                    },
+                    canDecrease = state.repeatInterval > 1,
+                    canIncrease = state.repeatInterval < RepeatRule.MAX_INTERVAL,
+                    onDecrease = { onIntervalChange(state.repeatInterval - 1) },
+                    onIncrease = { onIntervalChange(state.repeatInterval + 1) },
+                )
+                Text(
+                    text = "按当前到期时间往后推算，时刻保持不变",
+                    color = TextSub,
+                    fontSize = 12.sp,
+                )
+            }
+
+            RepeatFrequencyOption.WEEKLY -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RepeatRule.ALL_WEEKDAYS.forEach { day ->
+                        FilterChip(
+                            selected = day in state.repeatWeekdays,
+                            onClick = { onWeekdayToggle(day) },
+                            label = { Text("周${RepeatRule.weekdayLabel(day)}") },
+                        )
+                    }
+                }
+                if (state.repeatWeekdays.isEmpty()) {
+                    Text(text = "请至少选择一天", color = TextSub, fontSize = 12.sp)
+                }
+            }
+
+            RepeatFrequencyOption.MONTHLY -> {
+                StepperRow(
+                    label = "日期",
+                    valueText = "每月 ${state.repeatMonthDay} 日",
+                    canDecrease = state.repeatMonthDay > 1,
+                    canIncrease = state.repeatMonthDay < 31,
+                    onDecrease = { onMonthDayChange(state.repeatMonthDay - 1) },
+                    onIncrease = { onMonthDayChange(state.repeatMonthDay + 1) },
+                )
+                Text(
+                    text = "遇到没有这一天的月份，顺延到当月最后一天",
+                    color = TextSub,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        // 已有规则时提供「结束重复」：立即停止后续自动生成，现有实例保留
+        if (state.repeatEnabledInStore) {
+            TextButton(
+                onClick = onEndRepeat,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+            ) {
+                Text(text = "结束重复", color = MaterialTheme.colorScheme.error)
+            }
+            Text(
+                text = "结束后不再自动生成下一次，已有任务保留",
+                color = TextSub,
+                fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+/** 带 −/＋ 的数值步进行，用于「每 N 天」和「每月 N 日」。 */
+@Composable
+private fun StepperRow(
+    label: String,
+    valueText: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            color = TextSub,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = onDecrease,
+            enabled = canDecrease,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) { Text("−") }
+        Text(text = valueText, color = TextMain, fontSize = 14.sp)
+        TextButton(
+            onClick = onIncrease,
+            enabled = canIncrease,
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) { Text("＋") }
+    }
+}
+
+/** 重复频率选项的中文标签。 */
+private val RepeatFrequencyOption.label: String
+    get() = when (this) {
+        RepeatFrequencyOption.NO_REPEAT -> "不重复"
+        RepeatFrequencyOption.DAILY -> "每天"
+        RepeatFrequencyOption.WEEKLY -> "每周"
+        RepeatFrequencyOption.MONTHLY -> "每月"
+    }
 
 /** 优先级选项：颜色圆点 + 文字，满足「颜色不作为唯一信息载体」的要求。 */
 @Composable

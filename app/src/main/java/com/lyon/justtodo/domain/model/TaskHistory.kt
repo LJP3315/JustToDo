@@ -30,4 +30,10 @@ object TaskChangeType {
     const val SNOOZE = "snooze"
     const val DELETE = "delete"
     const val RESTORE = "restore"
+
+    /** 定期任务自动生成下一次实例（EF-1 / BR-5.4）。 */
+    const val REPEAT = "repeat"
+
+    /** 结束定期重复（EF-1）。 */
+    const val REPEAT_END = "repeat_end"
 }

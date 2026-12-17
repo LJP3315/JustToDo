@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.CategoryCount
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskStatsCalculator
 import com.lyon.justtodo.domain.model.TaskStatus
@@ -851,6 +852,8 @@ private fun TaskMetaRow(
             InProgressTag()
         }
         PriorityTag(priority = task.priority)
+        // EF-1：定期任务显示重复规则，让用户一眼分辨一次性任务
+        RepeatRule.parse(task.repeatRule)?.let { rule -> RepeatTag(rule.describe()) }
         if (category != null) {
             CategoryTag(category = category)
         }
@@ -861,6 +864,23 @@ private fun TaskMetaRow(
             dueAt != null -> DueTag(dueAt = dueAt, overdue = overdue, nowMillis = nowMillis)
         }
     }
+}
+
+/** 定期任务标签：显示「每天」「每周一、周三」等规则描述（EF-1）。 */
+@Composable
+private fun RepeatTag(label: String) {
+    Text(
+        text = label,
+        color = Violet,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Violet.copy(alpha = 0.10f))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
 }
 
 /** 进行中任务的标签。 */
