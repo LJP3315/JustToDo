@@ -766,27 +766,22 @@ private fun TaskItem(
             .fillMaxWidth()
             .animateContentSize()
     ) {
-        Row(
+        Column(
             modifier = Modifier
+                .fillMaxWidth()
                 .combinedClickable(onClick = onOpenDetail, onLongClick = onLongClick)
-                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 10.dp)
         ) {
-            // 单独给圆圈加点击，避免和整行的「打开详情页」冲突
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggle)
-            ) {
-                CheckCircle(status = task.status)
-            }
-            Spacer(Modifier.size(14.dp))
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 单独给圆圈加点击，避免和整行的「打开详情页」冲突
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggle)
+                ) {
+                    CheckCircle(status = task.status)
+                }
+                Spacer(Modifier.size(14.dp))
                 Text(
                     text = task.title,
                     color = titleColor,
@@ -799,28 +794,35 @@ private fun TaskItem(
                     textDecoration = if (task.isCompleted) TextDecoration.LineThrough else null,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 6.dp),
                 )
-                TaskMetaRow(
-                    task = task,
-                    category = category,
-                    overdue = overdue,
-                    nowMillis = nowMillis,
-                )
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "编辑",
+                        tint = TextSub.copy(alpha = 0.7f)
+                    )
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "删除",
+                        tint = TextSub.copy(alpha = 0.7f)
+                    )
+                }
             }
-            IconButton(onClick = onEdit) {
-                Icon(
-                    imageVector = Icons.Filled.Edit,
-                    contentDescription = "编辑",
-                    tint = TextSub.copy(alpha = 0.7f)
-                )
-            }
-            IconButton(onClick = onDelete) {
-                Icon(
-                    imageVector = Icons.Filled.Delete,
-                    contentDescription = "删除",
-                    tint = TextSub.copy(alpha = 0.7f)
-                )
-            }
+            // 详情标签单独占满卡片宽度并左对齐标题，避免被右侧编辑/删除按钮挤压换行。
+            TaskMetaRow(
+                task = task,
+                category = category,
+                overdue = overdue,
+                nowMillis = nowMillis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 40.dp, end = 8.dp),
+            )
         }
     }
 }
@@ -838,8 +840,10 @@ private fun TaskMetaRow(
     category: Category?,
     overdue: Boolean,
     nowMillis: Long,
+    modifier: Modifier = Modifier,
 ) {
     FlowRow(
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
