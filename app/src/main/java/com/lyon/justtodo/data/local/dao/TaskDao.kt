@@ -86,9 +86,45 @@ interface TaskDao {
     )
     suspend fun getActiveTasksDueBefore(until: Long): List<TaskEntity>
 
+    /**
+     * 查询全部未完成、未删除且有到期时间的任务（不限是否提醒过）。
+     * 关闭通知开关时用于取消所有待发闹钟。
+     */
+    @Query(
+        """
+        SELECT * FROM task
+        WHERE is_deleted = 0 AND status <> 2 AND due_at IS NOT NULL
+        ORDER BY due_at ASC
+        """
+    )
+    suspend fun getActiveTasksWithDue(): List<TaskEntity>
+
+    /** 查询全部任务 id（含已软删除），清空数据时用于取消闹钟。 */
+    @Query("SELECT id FROM task")
+    suspend fun getAllIds(): List<Long>
+
     /** 插入任务，返回自增主键。 */
     @Insert
     suspend fun insert(task: TaskEntity): Long
+
+    /** 批量插入任务（注入基线数据使用），返回自增主键列表。 */
+    @Insert
+    suspend fun insertAll(tasks: List<TaskEntity>): List<Long>
+
+    /** 清空全部任务历史与任务（事务内先删历史再删任务，避免外键约束）。 */
+    @Transaction
+    suspend fun clearAllWithHistory() {
+        deleteAllHistory()
+        deleteAllTasks()
+    }
+
+    /** 清空任务历史表。 */
+    @Query("DELETE FROM task_history")
+    suspend fun deleteAllHistory()
+
+    /** 清空任务表。 */
+    @Query("DELETE FROM task")
+    suspend fun deleteAllTasks()
 
     /** 插入一条历史记录。 */
     @Insert

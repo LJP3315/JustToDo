@@ -6,6 +6,7 @@ import com.lyon.justtodo.data.local.entity.CategoryWithCountRow
 import com.lyon.justtodo.data.local.entity.SettingEntity
 import com.lyon.justtodo.data.local.entity.TaskEntity
 import com.lyon.justtodo.data.local.entity.TaskHistoryEntity
+import com.lyon.justtodo.domain.model.AppSettings
 import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.CategoryCount
 import com.lyon.justtodo.domain.model.CategoryResult
@@ -16,9 +17,13 @@ import com.lyon.justtodo.domain.model.TaskHistory
 import com.lyon.justtodo.domain.model.TaskStats
 import com.lyon.justtodo.domain.model.TaskStatsCalculator
 import com.lyon.justtodo.domain.model.TaskStatus
+import com.lyon.justtodo.domain.model.ThemeMode
 import com.lyon.justtodo.domain.reminder.ReminderScheduler
 import com.lyon.justtodo.domain.reminder.ReminderTime
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /**
@@ -319,6 +324,8 @@ class AppRepository(
         val scheduler = reminderScheduler ?: return false
         val now = System.currentTimeMillis()
         if (!taskDao.snoozeWithHistory(id, now, SNOOZE_REMARK)) return false
+        // 通知总开关关闭时只记录 snooze 历史，不再排期。
+        if (!isNotificationEnabled()) return false
         scheduler.scheduleAt(id, now + delayMillis)
         return true
     }
@@ -326,18 +333,24 @@ class AppRepository(
     /**
      * 闹钟到点后领取一次提醒。
      *
-     * @return 需要展示通知的任务；任务已删除、已完成或已提醒过时返回 null
+     * 通知总开关关闭时直接忽略，不消耗提醒也不写历史，重新打开后可再次排期。
+     *
+     * @return 需要展示通知的任务；任务已删除、已完成、已提醒过或通知已关闭时返回 null
      */
-    suspend fun consumeReminder(id: Long): Task? =
-        taskDao.consumeReminderWithHistory(id, System.currentTimeMillis())?.toDomain()
+    suspend fun consumeReminder(id: Long): Task? {
+        if (!isNotificationEnabled()) return null
+        return taskDao.consumeReminderWithHistory(id, System.currentTimeMillis())?.toDomain()
+    }
 
     /**
      * 启动／开机巡检：补排未来 48 小时内到期的提醒（BR-3.7）。
      *
      * 设备重启或应用被杀后系统可能丢失闹钟，统一在这里重建。
+     * 通知总开关关闭时不排期。
      */
     suspend fun rescheduleUpcomingReminders() {
         if (reminderScheduler == null) return
+        if (!isNotificationEnabled()) return
         val until = System.currentTimeMillis() + RESCHEDULE_WINDOW_MILLIS
         taskDao.getActiveTasksDueBefore(until).forEach { refreshReminder(it.id) }
     }
@@ -345,12 +358,17 @@ class AppRepository(
     /**
      * 按任务最新数据登记提醒，并把提醒状态同步到数据库：
      * - 算出未来时刻：清除旧的「已提醒／已错过」标记，允许再次提醒；
-     * - 算出的时刻已过：标记为「已错过」，不补排闹钟。
+     * - 算出的时刻已过：标记为「已错过」，不补排闹钟；
+     * - 通知总开关关闭：取消闹钟，不改提醒状态。
      */
     private suspend fun refreshReminder(taskId: Long) {
         val scheduler = reminderScheduler ?: return
         val task = getTask(taskId)
         if (task == null || task.isCompleted) {
+            scheduler.cancel(taskId)
+            return
+        }
+        if (!isNotificationEnabled()) {
             scheduler.cancel(taskId)
             return
         }
@@ -375,9 +393,203 @@ class AppRepository(
         }
     }
 
-    /** 读取设置里的默认提醒提前量（分钟）；未设置时按 0 处理。 */
+    /**
+     * 读取设置里的默认提醒提前量（分钟）；未设置时按 SRS 默认 10 分钟处理。
+     */
     suspend fun getDefaultRemindOffsetMin(): Int =
-        settingDao.getValue(KEY_DEFAULT_REMIND_OFFSET)?.toIntOrNull() ?: 0
+        settingDao.getValue(KEY_DEFAULT_REMIND_OFFSET)?.toIntOrNull()
+            ?: AppSettings.DEFAULT_REMIND_OFFSET_MIN
+
+    /** 观察用户设置（SR-1）：默认提前量、通知开关、主题。 */
+    fun observeSettings(): Flow<AppSettings> =
+        settingDao.observeAll().map { parseSettings(it) }
+
+    /** 一次性读取用户设置。 */
+    suspend fun getSettings(): AppSettings = parseSettings(settingDao.observeAll().first())
+
+    /** 修改默认提醒提前量（分钟），新建任务与跟随默认的任务立即使用新值。 */
+    suspend fun setDefaultRemindOffsetMin(minutes: Int) {
+        settingDao.put(SettingEntity(KEY_DEFAULT_REMIND_OFFSET, minutes.coerceAtLeast(0).toString()))
+        // 已存在且跟随默认的任务需要按新默认值重新登记提醒。
+        taskDao.getActiveTasksWithDue()
+            .filter { it.remindState != Task.REMIND_DONE && it.remindOffsetMin == null }
+            .forEach { refreshReminder(it.id) }
+    }
+
+    /**
+     * 修改通知总开关（SR-1）。
+     *
+     * 关闭时取消所有未完成任务的闹钟，接收器也会忽略遗留广播；
+     * 重新打开时为未完成任务重新登记提醒。
+     */
+    suspend fun setNotificationEnabled(enabled: Boolean) {
+        settingDao.put(SettingEntity(KEY_NOTIFICATION_ENABLED, enabled.toString()))
+        val scheduler = reminderScheduler ?: return
+        if (!enabled) {
+            taskDao.getAllIds().forEach { scheduler.cancel(it) }
+        } else {
+            taskDao.getActiveTasksWithDue()
+                .filter { it.remindState != Task.REMIND_DONE }
+                .forEach { refreshReminder(it.id) }
+        }
+    }
+
+    /** 修改主题模式（SR-1）。 */
+    suspend fun setTheme(mode: ThemeMode) {
+        settingDao.put(SettingEntity(KEY_THEME, mode.storageValue))
+    }
+
+    /** 读取通知总开关；未设置时默认开启。 */
+    private suspend fun isNotificationEnabled(): Boolean =
+        settingDao.getValue(KEY_NOTIFICATION_ENABLED)?.toBooleanStrictOrNull() ?: true
+
+    /** setting 表键值对 → 领域设置模型，缺省值按 SRS 默认。 */
+    private fun parseSettings(rows: List<SettingEntity>): AppSettings {
+        val map = rows.associate { it.key to it.value }
+        return AppSettings(
+            defaultRemindOffsetMin = map[KEY_DEFAULT_REMIND_OFFSET]?.toIntOrNull()
+                ?: AppSettings.DEFAULT_REMIND_OFFSET_MIN,
+            notificationEnabled = map[KEY_NOTIFICATION_ENABLED]?.toBooleanStrictOrNull() ?: true,
+            themeMode = ThemeMode.fromStorage(map[KEY_THEME]),
+        )
+    }
+
+    /**
+     * 清空全部数据（SR-3）：删除任务与历史、自定义分类、设置，取消所有闹钟，
+     * 然后重建内置分类与默认设置；权限引导记录保留，避免重复弹首次引导。
+     */
+    suspend fun clearAllData() {
+        reminderScheduler?.let { scheduler ->
+            taskDao.getAllIds().forEach { scheduler.cancel(it) }
+        }
+        val notificationAsked = settingDao.getValue(KEY_NOTIFICATION_PERMISSION_ASKED)
+        val exactAlarmAsked = settingDao.getValue(KEY_EXACT_ALARM_PERMISSION_ASKED)
+
+        taskDao.clearAllWithHistory()
+        categoryDao.deleteAll()
+        settingDao.clear()
+        seedIfEmpty()
+
+        val restore = buildList {
+            notificationAsked?.let { add(SettingEntity(KEY_NOTIFICATION_PERMISSION_ASKED, it)) }
+            exactAlarmAsked?.let { add(SettingEntity(KEY_EXACT_ALARM_PERMISSION_ASKED, it)) }
+        }
+        if (restore.isNotEmpty()) settingDao.putAll(restore)
+    }
+
+    /**
+     * 一键注入 SRS 6.5 的 10 条基线验收数据（基准日 2026-12-09）。
+     *
+     * 会先清空现有任务与自定义分类并重建内置分类，保证列表顺序、分类角标与统计口径
+     * 与表 6-8 完全一致；用户设置保持不变（缺失时补默认值）。
+     */
+    suspend fun injectBaselineData() {
+        reminderScheduler?.let { scheduler ->
+            taskDao.getAllIds().forEach { scheduler.cancel(it) }
+        }
+        taskDao.clearAllWithHistory()
+        categoryDao.deleteAll()
+        val now = System.currentTimeMillis()
+        insertBuiltinCategories(now)
+        ensureDefaultSettings()
+
+        val zone = ZoneId.systemDefault()
+        fun at(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long =
+            LocalDateTime.of(year, month, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+
+        val created = at(2026, 12, 3, 9, 0)
+        val workId = categoryDao.getByName(CategoryRules.BUILTIN_WORK)?.id ?: return
+        val studyId = categoryDao.getByName(CategoryRules.BUILTIN_STUDY)?.id ?: return
+        val lifeId = categoryDao.getByName(CategoryRules.BUILTIN_LIFE)?.id ?: return
+
+        data class Spec(
+            val title: String,
+            val categoryId: Long,
+            val priority: Int,
+            val dueAt: Long?,
+            val status: Int,
+            val completedAt: Long? = null,
+            val startedAt: Long? = null,
+        )
+
+        val specs = listOf(
+            Spec("提交移动应用实验报告", studyId, Task.PRIORITY_HIGH, at(2026, 12, 9, 18, 0), TaskStatus.NOT_STARTED),
+            Spec(
+                "背 30 个单词", studyId, Task.PRIORITY_MEDIUM, at(2026, 12, 9, 21, 0),
+                TaskStatus.IN_PROGRESS, startedAt = at(2026, 12, 9, 8, 30),
+            ),
+            Spec("小组周会（讨论分工）", workId, Task.PRIORITY_HIGH, at(2026, 12, 9, 20, 0), TaskStatus.NOT_STARTED),
+            Spec("买牛奶", lifeId, Task.PRIORITY_LOW, at(2026, 12, 4, 19, 0), TaskStatus.NOT_STARTED),
+            Spec(
+                "健身 30 分钟", lifeId, Task.PRIORITY_MEDIUM, at(2026, 12, 7, 20, 0),
+                TaskStatus.COMPLETED, completedAt = at(2026, 12, 7, 20, 40),
+            ),
+            Spec(
+                "复习 Compose 状态管理", studyId, Task.PRIORITY_HIGH, at(2026, 12, 6, 21, 0),
+                TaskStatus.COMPLETED, completedAt = at(2026, 12, 6, 22, 10),
+            ),
+            Spec(
+                "缴纳话费", lifeId, Task.PRIORITY_MEDIUM, at(2026, 12, 12, 10, 0),
+                TaskStatus.COMPLETED, completedAt = at(2026, 12, 12, 9, 20),
+            ),
+            Spec("读《Android 编程权威指南》第 8 章", studyId, Task.PRIORITY_LOW, at(2026, 12, 14, 21, 0), TaskStatus.NOT_STARTED),
+            Spec("学 Ktor（想法，未定时间）", studyId, Task.PRIORITY_LOW, null, TaskStatus.NOT_STARTED),
+            Spec(
+                "整理课程设计文档模板", workId, Task.PRIORITY_MEDIUM, at(2026, 12, 9, 12, 0),
+                TaskStatus.COMPLETED, completedAt = at(2026, 12, 9, 11, 35),
+            ),
+        )
+
+        val ids = taskDao.insertAll(
+            specs.map { spec ->
+                TaskEntity(
+                    title = spec.title,
+                    categoryId = spec.categoryId,
+                    dueAt = spec.dueAt,
+                    priority = spec.priority,
+                    status = spec.status,
+                    completedAt = spec.completedAt,
+                    remindState = Task.REMIND_NOT_REMINDED,
+                    createdAt = created,
+                    updatedAt = spec.completedAt ?: created,
+                )
+            }
+        )
+        ids.forEachIndexed { index, taskId ->
+            val spec = specs[index]
+            taskHistoryDao.insert(
+                TaskHistoryEntity(
+                    taskId = taskId,
+                    changeType = "create",
+                    fromValue = null,
+                    toValue = TaskStatus.NOT_STARTED.toString(),
+                    changedAt = created,
+                )
+            )
+            spec.startedAt?.let { startedAt ->
+                taskHistoryDao.insert(
+                    TaskHistoryEntity(
+                        taskId = taskId,
+                        changeType = "status",
+                        fromValue = TaskStatus.NOT_STARTED.toString(),
+                        toValue = TaskStatus.IN_PROGRESS.toString(),
+                        changedAt = startedAt,
+                    )
+                )
+            }
+            spec.completedAt?.let { completedAt ->
+                taskHistoryDao.insert(
+                    TaskHistoryEntity(
+                        taskId = taskId,
+                        changeType = "status",
+                        fromValue = TaskStatus.NOT_STARTED.toString(),
+                        toValue = TaskStatus.COMPLETED.toString(),
+                        changedAt = completedAt,
+                    )
+                )
+            }
+        }
+    }
 
     /**
      * 首次安装时写入内置分类与默认设置。
@@ -386,8 +598,18 @@ class AppRepository(
      * 分类写入使用 IGNORE 冲突策略，重复调用也安全。
      */
     suspend fun seedIfEmpty() {
-        if (categoryDao.count() > 0) return
-        val now = System.currentTimeMillis()
+        if (categoryDao.count() > 0) {
+            migrateLegacyDefaultOffset()
+            return
+        }
+        insertBuiltinCategories(System.currentTimeMillis())
+        settingDao.putAll(
+            defaultSettings() + SettingEntity(KEY_DEFAULT_OFFSET_MIGRATED, VALUE_TRUE)
+        )
+    }
+
+    /** 写入工作／学习／生活三个内置分类。 */
+    private suspend fun insertBuiltinCategories(now: Long) {
         categoryDao.insertAll(
             listOf(
                 CategoryEntity(
@@ -413,13 +635,38 @@ class AppRepository(
                 ),
             )
         )
-        settingDao.putAll(
-            listOf(
-                SettingEntity(KEY_DEFAULT_REMIND_OFFSET, "0"),
-                SettingEntity(KEY_NOTIFICATION_ENABLED, "true"),
-                SettingEntity(KEY_THEME, "system"),
+    }
+
+    /** 默认设置：默认提前 10 分钟（SRS）、通知开启、主题跟随系统。 */
+    private fun defaultSettings(): List<SettingEntity> = listOf(
+        SettingEntity(KEY_DEFAULT_REMIND_OFFSET, AppSettings.DEFAULT_REMIND_OFFSET_MIN.toString()),
+        SettingEntity(KEY_NOTIFICATION_ENABLED, VALUE_TRUE),
+        SettingEntity(KEY_THEME, ThemeMode.SYSTEM.storageValue),
+    )
+
+    /** 为缺失的设置项补上默认值，不覆盖用户已修改的值。 */
+    private suspend fun ensureDefaultSettings() {
+        defaultSettings().forEach { setting ->
+            if (settingDao.getValue(setting.key) == null) settingDao.put(setting)
+        }
+        if (settingDao.getValue(KEY_DEFAULT_OFFSET_MIGRATED) == null) {
+            settingDao.put(SettingEntity(KEY_DEFAULT_OFFSET_MIGRATED, VALUE_TRUE))
+        }
+    }
+
+    /**
+     * 旧版本把默认提前量误写为 0；升级后首次启动时一次性修正为 SRS 默认的 10 分钟。
+     * 之后用户在设置页主动选择 0 不会被再次改回。
+     */
+    private suspend fun migrateLegacyDefaultOffset() {
+        if (settingDao.getValue(KEY_DEFAULT_OFFSET_MIGRATED) == VALUE_TRUE) return
+        val stored = settingDao.getValue(KEY_DEFAULT_REMIND_OFFSET)
+        if (stored == null || stored == "0") {
+            settingDao.put(
+                SettingEntity(KEY_DEFAULT_REMIND_OFFSET, AppSettings.DEFAULT_REMIND_OFFSET_MIN.toString())
             )
-        )
+        }
+        settingDao.put(SettingEntity(KEY_DEFAULT_OFFSET_MIGRATED, VALUE_TRUE))
     }
 
     /**
@@ -557,6 +804,9 @@ class AppRepository(
         private const val KEY_DEFAULT_REMIND_OFFSET = "default_remind_offset"
         private const val KEY_NOTIFICATION_ENABLED = "notification_enabled"
         private const val KEY_THEME = "theme"
+
+        /** 标记「旧版默认提前量 0→10 的一次性修正已完成」。 */
+        private const val KEY_DEFAULT_OFFSET_MIGRATED = "default_offset_migrated_v10"
 
         /** 记录「首次进入时是否已经主动申请过通知权限」，与用户可配置的通知开关无关。 */
         private const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"

@@ -7,9 +7,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -17,6 +19,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
+import com.lyon.justtodo.domain.model.AppSettings
+import com.lyon.justtodo.domain.model.ThemeMode
 import com.lyon.justtodo.notification.AppVisibility
 import com.lyon.justtodo.notification.ExactAlarmPermission
 import com.lyon.justtodo.notification.ForegroundReminderBus
@@ -53,8 +57,17 @@ class MainActivity : ComponentActivity() {
         handleNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
-            JustToDoTheme {
-                val application = LocalContext.current.applicationContext as JustToDoApplication
+            val application = LocalContext.current.applicationContext as JustToDoApplication
+            // 主题设置来自数据库；使用 CollectAsStateWithLifecycle 便于前后台切换时自动恢复收集。
+            val settingsFlow = remember(application) { application.repository.observeSettings() }
+            val settings by settingsFlow.collectAsStateWithLifecycle(initialValue = AppSettings())
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            JustToDoTheme(darkTheme = darkTheme) {
                 val homeViewModel: HomeViewModel = viewModel(
                     factory = HomeViewModel.factory(application.repository)
                 )
@@ -76,6 +89,11 @@ class MainActivity : ComponentActivity() {
                 val exactAlarmState by exactAlarmViewModel.state.collectAsStateWithLifecycle()
                 // 前台到点的提醒：由广播接收器放进事件通道，这里弹对话框。
                 val foregroundReminder by ForegroundReminderBus.task.collectAsStateWithLifecycle()
+
+                // 用户在设置中关闭通知时，立刻收起已经弹出的前台提醒对话框。
+                LaunchedEffect(settings.notificationEnabled) {
+                    if (!settings.notificationEnabled) ForegroundReminderBus.dismiss()
+                }
 
                 // 系统授权框必须挂在 Activity 上；结果回调里再读一次真实状态。
                 val permissionLauncher = rememberLauncherForActivityResult(
@@ -106,6 +124,11 @@ class MainActivity : ComponentActivity() {
                     homeViewModel = homeViewModel,
                     repository = application.repository,
                     exactAlarmAvailable = exactAlarmState.exactAlarmGranted,
+                    notificationsAllowed = if (permissionState.isLoaded) {
+                        permissionState.notificationsEnabled
+                    } else {
+                        true
+                    },
                     showNotificationBanner = permissionState.showBanner,
                     onNotificationSettingsClick = {
                         NotificationPermission.openNotificationSettings(application)

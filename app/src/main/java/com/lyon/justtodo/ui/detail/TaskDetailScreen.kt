@@ -71,26 +71,32 @@ import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskHistory
 import com.lyon.justtodo.domain.model.TaskStatus
 import com.lyon.justtodo.domain.model.TaskStatusRules
+import com.lyon.justtodo.domain.reminder.ReminderTime
 import com.lyon.justtodo.ui.home.isOverdue
 import com.lyon.justtodo.ui.theme.Bg
 import com.lyon.justtodo.ui.theme.CardBg
+import com.lyon.justtodo.ui.theme.DividerColor
+import com.lyon.justtodo.ui.theme.ErrorRed
 import com.lyon.justtodo.ui.theme.Indigo
 import com.lyon.justtodo.ui.theme.PriorityStyle
+import com.lyon.justtodo.ui.theme.SuccessGreen
 import com.lyon.justtodo.ui.theme.TextMain
 import com.lyon.justtodo.ui.theme.TextSub
 import com.lyon.justtodo.ui.theme.Violet
+import com.lyon.justtodo.ui.theme.WarningOrange
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
-
-private val DividerColor = Color(0xFFE4E3F0)
-private val CompleteGreen = Color(0xFF2E7D32)
-private val OrangeTint = Color(0xFFF57C00)
-private val ErrorRed = Color(0xFFD32F2F)
 
 /**
  * 任务详情页（T40 / T42）。
  *
  * 展示标题、状态切换控件、全部字段（分类、优先级、到期/完成时间、提醒、备注）
  * 以及历史时间线；右上角提供编辑与删除入口。
+ *
+ * @param notificationsAllowed 系统是否已授予通知权限，false 时提示「通知已关闭」
+ * @param exactAlarmAvailable 系统是否允许精确闹钟，false 时提示「提醒可能延迟」
  */
 @Composable
 fun TaskDetailScreen(
@@ -99,6 +105,8 @@ fun TaskDetailScreen(
     onEdit: (Long) -> Unit,
     onDeleted: () -> Unit,
     modifier: Modifier = Modifier,
+    notificationsAllowed: Boolean = true,
+    exactAlarmAvailable: Boolean = true,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -186,6 +194,8 @@ fun TaskDetailScreen(
                 state = state,
                 task = task,
                 padding = padding,
+                notificationsAllowed = notificationsAllowed,
+                exactAlarmAvailable = exactAlarmAvailable,
                 onStatusChange = viewModel::setStatus,
             )
         }
@@ -231,6 +241,8 @@ private fun DetailContent(
     state: TaskDetailUiState,
     task: Task,
     padding: androidx.compose.foundation.layout.PaddingValues,
+    notificationsAllowed: Boolean,
+    exactAlarmAvailable: Boolean,
     onStatusChange: (Int) -> Unit,
 ) {
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -254,6 +266,9 @@ private fun DetailContent(
             task = task,
             category = state.categories.firstOrNull { it.id == task.categoryId },
             defaultRemindOffsetMin = state.defaultRemindOffsetMin,
+            notificationEnabled = state.notificationEnabled,
+            notificationsAllowed = notificationsAllowed,
+            exactAlarmAvailable = exactAlarmAvailable,
             nowMillis = nowMillis,
         )
         HistorySection(history = state.history, categoryNames = state.categoryNames)
@@ -328,6 +343,9 @@ private fun InfoCard(
     task: Task,
     category: Category?,
     defaultRemindOffsetMin: Int,
+    notificationEnabled: Boolean,
+    notificationsAllowed: Boolean,
+    exactAlarmAvailable: Boolean,
     nowMillis: Long,
 ) {
     val overdue = isOverdue(task.isCompleted, task.dueAt, nowMillis)
@@ -423,6 +441,7 @@ private fun InfoCard(
             }
             InfoRow(label = "提醒") {
                 val reminderActive = !task.isCompleted && task.dueAt != null
+                val notificationsOn = notificationEnabled && notificationsAllowed
                 val summary = when {
                     task.isCompleted -> "任务已完成，不再提醒"
                     task.dueAt == null -> "未设置到期时间，不提醒"
@@ -431,13 +450,49 @@ private fun InfoCard(
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(text = summary, color = TextMain, fontSize = 14.sp)
-                    if (reminderActive && task.remindState == Task.REMIND_MISSED) {
-                        Text(
-                            text = "已错过提醒：到期前未能发出通知",
-                            color = OrangeTint,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    if (reminderActive) {
+                        when {
+                            !notificationsOn -> Text(
+                                text = if (!notificationEnabled) {
+                                    "通知已关闭：可在设置中重新开启"
+                                } else {
+                                    "通知已关闭：系统通知权限未授予，到期时不会提醒"
+                                },
+                                color = WarningOrange,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+
+                            task.remindState == Task.REMIND_MISSED -> Text(
+                                text = "已错过提醒：到期前未能发出通知",
+                                color = WarningOrange,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+
+                            task.remindState == Task.REMIND_NOT_REMINDED -> {
+                                val trigger = ReminderTime.compute(
+                                    dueAt = task.dueAt,
+                                    taskOffsetMin = task.remindOffsetMin,
+                                    defaultOffsetMin = defaultRemindOffsetMin,
+                                    nowMillis = nowMillis,
+                                )
+                                if (trigger is ReminderTime.Result.Scheduled) {
+                                    Text(
+                                        text = "将于 ${formatShortDateTime(trigger.triggerAt)} 提醒",
+                                        color = TextSub,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                        if (notificationsOn && !exactAlarmAvailable) {
+                            Text(
+                                text = "提醒可能延迟：系统未允许「闹钟和提醒」权限",
+                                color = WarningOrange,
+                                fontSize = 12.sp,
+                            )
+                        }
                     }
                 }
             }
@@ -589,11 +644,17 @@ private fun historyIcon(icon: HistoryIcon): ImageVector = when (icon) {
 private fun historyTint(icon: HistoryIcon): Color = when (icon) {
     HistoryIcon.CREATE, HistoryIcon.START, HistoryIcon.RESTORE -> Indigo
     HistoryIcon.EDIT, HistoryIcon.SNOOZE -> Violet
-    HistoryIcon.COMPLETE -> CompleteGreen
-    HistoryIcon.REOPEN, HistoryIcon.REMIND -> OrangeTint
+    HistoryIcon.COMPLETE -> SuccessGreen
+    HistoryIcon.REOPEN, HistoryIcon.REMIND -> WarningOrange
     HistoryIcon.DELETE -> ErrorRed
     HistoryIcon.OTHER -> TextSub
 }
+
+/** 毫秒时间戳 → 「MM-dd HH:mm」，用于提醒触发时刻提示。 */
+private fun formatShortDateTime(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(shortDateFormatter)
+
+private val shortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 private fun remindOffsetText(offsetMin: Int?, defaultOffsetMin: Int): String =
     if (offsetMin == null) {

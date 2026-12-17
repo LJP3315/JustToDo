@@ -29,7 +29,9 @@ import com.lyon.justtodo.ui.edit.TaskEditScreen
 import com.lyon.justtodo.ui.edit.TaskEditViewModel
 import com.lyon.justtodo.ui.home.HomeScreen
 import com.lyon.justtodo.ui.home.HomeViewModel
+import com.lyon.justtodo.ui.settings.AboutScreen
 import com.lyon.justtodo.ui.settings.SettingsScreen
+import com.lyon.justtodo.ui.settings.SettingsViewModel
 import com.lyon.justtodo.ui.stats.StatsScreen
 import com.lyon.justtodo.ui.theme.Bg
 import com.lyon.justtodo.ui.theme.CardBg
@@ -47,6 +49,7 @@ import com.lyon.justtodo.ui.theme.TextSub
  * @param homeViewModel 首页 ViewModel（跨 Tab 复用，切换 Tab 不丢数据）
  * @param repository 数据仓库，供编辑页 ViewModel 使用
  * @param exactAlarmAvailable 是否已获得「闹钟和提醒」权限，编辑页据此提示提醒可能延迟
+ * @param notificationsAllowed 系统通知权限是否可用，详情页据此提示通知已关闭
  * @param showNotificationBanner 通知不可用时首页是否显示常驻提示条
  * @param onNotificationSettingsClick 提示条「去设置」的点击回调
  */
@@ -56,6 +59,7 @@ fun JustToDoApp(
     homeViewModel: HomeViewModel,
     repository: AppRepository,
     exactAlarmAvailable: Boolean,
+    notificationsAllowed: Boolean = true,
     showNotificationBanner: Boolean,
     onNotificationSettingsClick: () -> Unit,
 ) {
@@ -100,9 +104,18 @@ fun JustToDoApp(
             }
 
             composable(AppRoutes.SETTINGS) {
-                SettingsScreen(
-                    onOpenCategoryManagement = { navController.navigate(AppRoutes.CATEGORIES) },
+                val settingsViewModel: SettingsViewModel = viewModel(
+                    factory = SettingsViewModel.factory(repository),
                 )
+                SettingsScreen(
+                    viewModel = settingsViewModel,
+                    onOpenCategoryManagement = { navController.navigate(AppRoutes.CATEGORIES) },
+                    onOpenAbout = { navController.navigate(AppRoutes.ABOUT) },
+                )
+            }
+
+            composable(AppRoutes.ABOUT) {
+                AboutScreen(onBack = { navController.popBackStack() })
             }
 
             composable(AppRoutes.CATEGORIES) {
@@ -165,6 +178,8 @@ fun JustToDoApp(
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate(AppRoutes.edit(id)) },
                     onDeleted = { navController.popBackStack() },
+                    notificationsAllowed = notificationsAllowed,
+                    exactAlarmAvailable = exactAlarmAvailable,
                 )
             }
         }
