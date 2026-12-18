@@ -243,6 +243,7 @@ class TaskDaoTest {
             dueAt = 5_000L,
             remindOffsetMin = 10,
             priority = Task.PRIORITY_HIGH,
+            repeatRule = null,
             now = 2_000L,
         )
 
@@ -277,6 +278,7 @@ class TaskDaoTest {
             dueAt = null,
             remindOffsetMin = null,
             priority = Task.PRIORITY_LOW,
+            repeatRule = null,
             now = 3_000L,
         )
 

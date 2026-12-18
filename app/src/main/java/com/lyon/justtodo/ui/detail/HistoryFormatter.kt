@@ -1,5 +1,6 @@
 package com.lyon.justtodo.ui.detail
 
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.TaskChangeType
 import com.lyon.justtodo.domain.model.TaskHistory
 import com.lyon.justtodo.domain.model.TaskStatus
@@ -20,6 +21,8 @@ enum class HistoryIcon {
     SNOOZE,
     DELETE,
     RESTORE,
+    REPEAT,
+    REPEAT_END,
     OTHER,
 }
 
@@ -94,6 +97,18 @@ internal object HistoryFormatter {
             icon = HistoryIcon.RESTORE,
         )
 
+        TaskChangeType.REPEAT -> HistoryDisplay(
+            title = "生成下一次任务",
+            detail = history.remark?.takeIf { it.isNotBlank() },
+            icon = HistoryIcon.REPEAT,
+        )
+
+        TaskChangeType.REPEAT_END -> HistoryDisplay(
+            title = "结束重复",
+            detail = history.remark?.takeIf { it.isNotBlank() } ?: "该任务不再自动生成下一次",
+            icon = HistoryIcon.REPEAT_END,
+        )
+
         else -> HistoryDisplay(
             title = "任务变更",
             detail = history.remark?.takeIf { it.isNotBlank() },
@@ -159,6 +174,9 @@ internal object HistoryFormatter {
             changes += "优先级：${PriorityStyle.labelOf(from.priority)} → " +
                 PriorityStyle.labelOf(to.priority)
         }
+        if (from.repeatRule != to.repeatRule) {
+            changes += "重复：${repeatLabel(from.repeatRule)} → ${repeatLabel(to.repeatRule)}"
+        }
         return if (changes.isEmpty()) FALLBACK_EDIT_DETAIL else changes.joinToString("；")
     }
 
@@ -195,6 +213,9 @@ internal object HistoryFormatter {
         else -> "提前 $offsetMin 分钟"
     }
 
+    private fun repeatLabel(raw: String?): String =
+        RepeatRule.parse(raw)?.describe() ?: "不重复"
+
     private const val MAX_NOTE_BRIEF = 10
     private const val FALLBACK_EDIT_DETAIL = "任务信息已更新"
 }
@@ -207,11 +228,18 @@ private data class TaskSnapshot(
     val dueAt: Long?,
     val remindOffsetMin: Int?,
     val priority: Int,
+    val repeatRule: String?,
 )
 
+/**
+ * 快照格式：`title=…; note=…; categoryId=…; dueAt=…; remindOffsetMin=…; priority=…; repeatRule=…`。
+ *
+ * repeatRule 是最后一段且可能自带分号（FREQ=WEEKLY;BYDAY=MO），
+ * 因此用贪婪匹配把剩余内容整体交给它；旧版本没有 repeatRule 段时按「不重复」兼容。
+ */
 private val SNAPSHOT_REGEX = Regex(
     "^title=(.*); note=(.*); categoryId=(\\d+); dueAt=([^;]*); " +
-        "remindOffsetMin=([^;]*); priority=(\\d+)$"
+        "remindOffsetMin=([^;]*); priority=(\\d+)(?:; repeatRule=(.*))?$"
 )
 
 private fun parseSnapshot(raw: String?): TaskSnapshot? {
@@ -219,6 +247,7 @@ private fun parseSnapshot(raw: String?): TaskSnapshot? {
     val match = SNAPSHOT_REGEX.matchEntire(raw) ?: return null
     val dueRaw = match.groupValues[4]
     val remindRaw = match.groupValues[5]
+    val repeatRaw = match.groupValues[7]
     return TaskSnapshot(
         title = match.groupValues[1],
         note = match.groupValues[2],
@@ -226,5 +255,6 @@ private fun parseSnapshot(raw: String?): TaskSnapshot? {
         dueAt = if (dueRaw == "null") null else dueRaw.toLongOrNull() ?: return null,
         remindOffsetMin = if (remindRaw == "null") null else remindRaw.toIntOrNull() ?: return null,
         priority = match.groupValues[6].toIntOrNull() ?: return null,
+        repeatRule = repeatRaw.takeIf { it.isNotEmpty() && it != "null" },
     )
 }

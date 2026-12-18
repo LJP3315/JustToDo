@@ -9,9 +9,13 @@ import com.lyon.justtodo.data.AppRepository
 import com.lyon.justtodo.domain.model.Category
 import com.lyon.justtodo.domain.model.CategoryResult
 import com.lyon.justtodo.domain.model.CategoryRules
+import com.lyon.justtodo.domain.model.RepeatRule
 import com.lyon.justtodo.domain.model.Task
 import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.ui.category.CategoryEditor
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +40,16 @@ data class TaskEditUiState(
     val remindOffsetMin: Int? = null,
     val defaultRemindOffsetMin: Int = 10,
     val priority: Int = Task.PRIORITY_MEDIUM,
+    /** 重复频率选项（EF-1）；NO_REPEAT 表示不重复。 */
+    val repeatFrequency: RepeatFrequencyOption = RepeatFrequencyOption.NO_REPEAT,
+    /** 「每 N 天」的间隔，仅当频率为 DAILY 时生效。 */
+    val repeatInterval: Int = 1,
+    /** 每周重复时选中的星期；空集合表示还没选。 */
+    val repeatWeekdays: Set<DayOfWeek> = emptySet(),
+    /** 每月重复时的日期（1～31）。 */
+    val repeatMonthDay: Int = 1,
+    /** 编辑模式下数据库里已保存重复规则；用于显示「结束重复」入口。 */
+    val repeatEnabledInStore: Boolean = false,
     val titleError: String? = null,
     val saveError: String? = null,
     val saving: Boolean = false,
@@ -44,7 +58,45 @@ data class TaskEditUiState(
     /** 编辑页内「新建分类」弹窗状态；null 表示关闭。 */
     val categoryEditor: CategoryEditor? = null,
     val categorySaving: Boolean = false,
-)
+) {
+    /**
+     * 当前规则能否保存：每周至少选一天，每月日期合法。
+     * 不可能通过界面构造非法值，这里只是保存前的兜底。
+     */
+    val repeatRuleValid: Boolean
+        get() = when (repeatFrequency) {
+            RepeatFrequencyOption.WEEKLY -> repeatWeekdays.isNotEmpty()
+            RepeatFrequencyOption.MONTHLY -> repeatMonthDay in 1..31
+            RepeatFrequencyOption.NO_REPEAT, RepeatFrequencyOption.DAILY -> true
+        }
+
+    /** 组装后的规则；不重复或规则不完整时返回 null。 */
+    val effectiveRepeatRule: RepeatRule?
+        get() = when (repeatFrequency) {
+            RepeatFrequencyOption.NO_REPEAT -> null
+            RepeatFrequencyOption.DAILY -> RepeatRule(
+                frequency = RepeatRule.Frequency.DAILY,
+                interval = repeatInterval.coerceIn(1, RepeatRule.MAX_INTERVAL),
+            )
+
+            RepeatFrequencyOption.WEEKLY -> if (repeatWeekdays.isEmpty()) {
+                null
+            } else {
+                RepeatRule(
+                    frequency = RepeatRule.Frequency.WEEKLY,
+                    weekdays = repeatWeekdays,
+                )
+            }
+
+            RepeatFrequencyOption.MONTHLY -> RepeatRule(
+                frequency = RepeatRule.Frequency.MONTHLY,
+                monthDay = repeatMonthDay.coerceIn(1, 31),
+            )
+        }
+}
+
+/** 重复频率的界面选项；NO_REPEAT 表示不重复。 */
+enum class RepeatFrequencyOption { NO_REPEAT, DAILY, WEEKLY, MONTHLY }
 
 /**
  * 任务编辑页 ViewModel。
@@ -93,6 +145,7 @@ class TaskEditViewModel(
                 }
 
                 val loaded = if (task != null) {
+                    val rule = RepeatRule.parse(task.repeatRule)
                     TaskEditUiState(
                         loading = false,
                         taskId = task.id,
@@ -105,6 +158,12 @@ class TaskEditViewModel(
                         remindOffsetMin = task.remindOffsetMin,
                         defaultRemindOffsetMin = defaultOffset,
                         priority = task.priority,
+                        repeatFrequency = rule.toFrequencyOption(),
+                        repeatInterval = rule?.interval ?: 1,
+                        repeatWeekdays = rule?.weekdays.orEmpty(),
+                        repeatMonthDay = rule?.monthDay
+                            ?: task.dueAt.toMonthDay(now),
+                        repeatEnabledInStore = rule != null,
                     )
                 } else {
                     TaskEditUiState(
@@ -117,6 +176,7 @@ class TaskEditViewModel(
                         remindOffsetMin = null,
                         defaultRemindOffsetMin = defaultOffset,
                         priority = Task.PRIORITY_MEDIUM,
+                        repeatMonthDay = defaultDueAt(now).toMonthDay(now),
                     )
                 }
                 initialSnapshot = loaded.toSnapshot()
@@ -245,6 +305,88 @@ class TaskEditViewModel(
         _state.update { it.copy(priority = priority) }
     }
 
+    /**
+     * 选择重复频率（EF-1）。
+     *
+     * 首次切到「每周」时默认勾上到期时间所在的那一天，减少一次点击；
+     * 切到「每月」时默认取到期日，避免落到 1 号。
+     */
+    fun onRepeatFrequencyChange(option: RepeatFrequencyOption) {
+        _state.update { state ->
+            val dueDate = state.dueAt?.toLocalDate()
+            state.copy(
+                repeatFrequency = option,
+                repeatWeekdays = if (option == RepeatFrequencyOption.WEEKLY &&
+                    state.repeatWeekdays.isEmpty() && dueDate != null
+                ) {
+                    setOf(dueDate.dayOfWeek)
+                } else {
+                    state.repeatWeekdays
+                },
+                repeatMonthDay = if (option == RepeatFrequencyOption.MONTHLY && dueDate != null) {
+                    dueDate.dayOfMonth
+                } else {
+                    state.repeatMonthDay
+                },
+            )
+        }
+    }
+
+    /** 选择「每 N 天」的间隔；N 限制在 1～[RepeatRule.MAX_INTERVAL]。 */
+    fun onRepeatIntervalChange(interval: Int) {
+        _state.update {
+            it.copy(repeatInterval = interval.coerceIn(1, RepeatRule.MAX_INTERVAL))
+        }
+    }
+
+    /**
+     * 勾选／取消某个星期（每周重复）。
+     * 取消最后一天说明用户不想重复，退回「不重复」而不是留下不完整的规则。
+     */
+    fun onRepeatWeekdayToggle(day: DayOfWeek) {
+        _state.update { state ->
+            val days = state.repeatWeekdays.toMutableSet()
+            if (!days.add(day)) days.remove(day)
+            state.copy(
+                repeatWeekdays = days,
+                repeatFrequency = if (days.isEmpty()) {
+                    RepeatFrequencyOption.NO_REPEAT
+                } else {
+                    RepeatFrequencyOption.WEEKLY
+                },
+            )
+        }
+    }
+
+    /** 选择每月重复的日期（1～31；短月份在生成时顺延，BR-5.2）。 */
+    fun onRepeatMonthDayChange(day: Int) {
+        _state.update { it.copy(repeatMonthDay = day.coerceIn(1, 31)) }
+    }
+
+    /**
+     * 结束整个系列的重复（EF-1，BR-5.5 的配套操作）。
+     *
+     * 立即清除数据库里的规则（现有实例保留），并把表单的重复选项重置为「不重复」；
+     * 同时更新初始快照，避免这次成功操作被当成未保存修改。
+     */
+    fun endRepeat() {
+        val id = _state.value.taskId ?: return
+        viewModelScope.launch {
+            if (repository.endRepeat(id)) {
+                _state.update {
+                    it.copy(
+                        repeatFrequency = RepeatFrequencyOption.NO_REPEAT,
+                        repeatWeekdays = emptySet(),
+                        repeatEnabledInStore = false,
+                    )
+                }
+                initialSnapshot = initialSnapshot?.copy(repeatRule = null)
+            } else {
+                _state.update { it.copy(saveError = "结束重复失败，请重试") }
+            }
+        }
+    }
+
     /** 用户取消「到期时间已过」确认弹窗。 */
     fun dismissPastDueConfirm() {
         _state.update { it.copy(showPastDueConfirm = false) }
@@ -316,14 +458,17 @@ class TaskEditViewModel(
             _state.update { it.copy(saving = true, saveError = null) }
             try {
                 val current = _state.value
+                val dueAt = if (current.hasDueDate) current.dueAt else null
                 val draft = TaskDraft(
                     id = current.taskId,
                     title = current.title.trim(),
                     note = current.note.ifBlank { null },
                     categoryId = current.categoryId ?: 0L,
-                    dueAt = if (current.hasDueDate) current.dueAt else null,
+                    dueAt = dueAt,
                     remindOffsetMin = current.remindOffsetMin,
                     priority = current.priority,
+                    // 没有到期时间就无法推算后续实例，规则不保存。
+                    repeatRule = dueAt?.let { current.effectiveRepeatRule?.serialize() },
                 )
                 val success = if (current.taskId == null) {
                     repository.addTask(draft) != null
@@ -371,6 +516,7 @@ private data class TaskFormSnapshot(
     val dueAt: Long?,
     val remindOffsetMin: Int?,
     val priority: Int,
+    val repeatRule: String?,
 )
 
 /** 把当前界面状态转成快照。 */
@@ -382,4 +528,21 @@ private fun TaskEditUiState.toSnapshot(): TaskFormSnapshot = TaskFormSnapshot(
     dueAt = dueAt,
     remindOffsetMin = remindOffsetMin,
     priority = priority,
+    repeatRule = if (hasDueDate) effectiveRepeatRule?.serialize() else null,
 )
+
+/** 规则 → 界面频率选项。 */
+private fun RepeatRule?.toFrequencyOption(): RepeatFrequencyOption = when (this?.frequency) {
+    RepeatRule.Frequency.DAILY -> RepeatFrequencyOption.DAILY
+    RepeatRule.Frequency.WEEKLY -> RepeatFrequencyOption.WEEKLY
+    RepeatRule.Frequency.MONTHLY -> RepeatFrequencyOption.MONTHLY
+    null -> RepeatFrequencyOption.NO_REPEAT
+}
+
+/** 毫秒时间戳 → 当月的日（1～31）；null 时取今天。 */
+private fun Long?.toMonthDay(now: Long): Int =
+    (this ?: now).toLocalDate().dayOfMonth
+
+/** 毫秒时间戳 → 本地日期。 */
+private fun Long.toLocalDate(): java.time.LocalDate =
+    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()

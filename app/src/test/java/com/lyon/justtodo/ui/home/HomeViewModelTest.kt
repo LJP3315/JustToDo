@@ -5,6 +5,7 @@ import com.lyon.justtodo.data.local.AppDatabase
 import com.lyon.justtodo.data.local.createTestDatabase
 import com.lyon.justtodo.domain.model.TaskDraft
 import com.lyon.justtodo.domain.model.TaskStatus
+import com.lyon.justtodo.testing.cancelViewModelScopeForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -30,16 +31,19 @@ class HomeViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: AppDatabase
     private lateinit var viewModel: HomeViewModel
+    private val viewModels = mutableListOf<HomeViewModel>()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(dispatcher)
         db = createTestDatabase()
-        viewModel = HomeViewModel(AppRepository(db))
+        viewModel = HomeViewModel(AppRepository(db)).also { viewModels += it }
     }
 
     @After
     fun tearDown() {
+        // 先停掉 ViewModel 协程再关库，避免关库后的查询变成未捕获异常泄漏到别的用例。
+        viewModels.forEach { it.cancelViewModelScopeForTest() }
         Dispatchers.resetMain()
         db.close()
     }
@@ -103,7 +107,7 @@ class HomeViewModelTest {
         repository.addTask(TaskDraft(title = "未完成", categoryId = studyId))
         val doneId = repository.addTask(TaskDraft(title = "已完成", categoryId = studyId))!!
         repository.toggleTask(doneId)
-        val vm = HomeViewModel(repository)
+        val vm = HomeViewModel(repository).also { viewModels += it }
 
         val counts = vm.categoriesWithCount.first { it.isNotEmpty() }
 
